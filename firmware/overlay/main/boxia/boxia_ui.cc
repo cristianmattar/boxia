@@ -9,14 +9,21 @@
 
 #include <esp_log.h>
 
+#include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <ctime>
 
 #include "application.h"
+#include "assets/lang_config.h"
+#include "audio/audio_codec.h"
+#include "backlight.h"
 #include "board.h"
 #include "device_state.h"
 #include "display/display.h"
 #include "display/lvgl_display/lvgl_theme.h"
+#include "mcp_server.h"
+#include "settings.h"
 
 #define TAG "BoxiaUi"
 
@@ -33,7 +40,15 @@ constexpr int32_t kEnterOffset = 12;
 constexpr uint32_t kDefaultDurationMs = 10000;
 constexpr uint32_t kTickMs = 200;       // estado conferido 5 vezes por segundo: o relógio some na hora
 constexpr int kAmbientAfterMs = 20000;  // tempo ocioso até o relógio de repouso aparecer
-constexpr int kAlertHoldMs = 60000;     // depois de um alerta, o relógio espera para não escondê-lo
+constexpr int kAlertHoldMs = 60000;    // depois de um alerta, o relógio espera para não escondê-lo
+constexpr size_t kMaxAlarms = 8;
+constexpr uint32_t kRingMs = 60000;  // o alarme toca por até um minuto
+constexpr int kRingEveryTicks = 9;   // um toque a cada 1,8 s
+constexpr int kRingStartVolume = 70;  // o alarme começa pelo menos neste volume
+constexpr int kRingVolumeStep = 10;   // e sobe a cada toque, até 100
+constexpr const char* kRingVolumeKey = "ringvol";  // volume da pessoa, guardado enquanto o alarme toca
+constexpr int kMinBrightness = 5;  // a barra não apaga a tela: sem ver, não daria para voltar
+constexpr time_t kMissedRepeatS = 30 * 60;  // alarme repetido perdido por mais que isso só é reagendado
 
 const char* const kWeekdays[] = {"Domingo", "Segunda-feira", "Terça-feira", "Quarta-feira",
                                  "Quinta-feira", "Sexta-feira", "Sábado"};
@@ -77,6 +92,24 @@ const char* String(const cJSON* obj, const char* key, const char* fallback = "")
 int Number(const cJSON* obj, const char* key, int fallback = 0) {
     const cJSON* item = cJSON_GetObjectItemCaseSensitive(obj, key);
     return cJSON_IsNumber(item) ? item->valueint : fallback;
+}
+
+// Próxima vez que um alarme repetido toca: o mesmo horário local, no próximo dia marcado depois de
+// `after`. Feito pelo calendário (mktime), então mudanças de horário de verão não deslocam a hora.
+time_t NextOccurrence(time_t at, int days, time_t after) {
+    struct tm base;
+    localtime_r(&at, &base);
+    for (int step = 1; step <= 400; ++step) {
+        struct tm probe = base;
+        probe.tm_mday += step;
+        probe.tm_isdst = -1;
+        time_t next = mktime(&probe);
+        int weekday = (probe.tm_wday + 6) % 7;  // segunda = 0
+        if (next > after && (days & (1 << weekday)) != 0) {
+            return next;
+        }
+    }
+    return 0;
 }
 
 LvglTheme* CurrentTheme() {
@@ -175,6 +208,11 @@ void BoxiaUi::EnsureRoot() {
     lv_obj_add_flag(root_, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_event_cb(root_, OnRootEvent, LV_EVENT_ALL, this);
 
+    Settings settings("boxia", false);
+    theme_auto_ = settings.GetBool("auto", false);
+    sunrise_ = settings.GetInt("rise", 360);
+    sunset_ = settings.GetInt("set", 1080);
+
     hide_timer_ = lv_timer_create(OnHideTimer, kDefaultDurationMs, this);
     lv_timer_pause(hide_timer_);
     tick_timer_ = lv_timer_create(OnTickTimer, kTickMs, this);
@@ -185,6 +223,8 @@ void BoxiaUi::Clear() {
     lv_obj_clean(root_);
     time_label_ = nullptr;
     date_label_ = nullptr;
+    slider_ = nullptr;
+    level_label_ = nullptr;
 }
 
 void BoxiaUi::Show(View view, uint32_t duration_ms) {
@@ -208,6 +248,7 @@ void BoxiaUi::Hide(bool fast) {
     }
     visible_ = false;
     view_ = View::kNone;
+    StopRinging();
     lv_timer_pause(hide_timer_);
     Animate(root_, AnimOpa, LV_OPA_COVER, LV_OPA_TRANSP, fast ? 90 : kExitMs, 0, [](lv_anim_t* a) {
         auto* obj = static_cast<lv_obj_t*>(a->var);
@@ -235,6 +276,9 @@ void BoxiaUi::OnRootEvent(lv_event_t* e) {
             }
             break;
         case LV_EVENT_SHORT_CLICKED: {
+            if (lv_event_get_target(e) == self->slider_) {
+                break;  // tocar na barra ajusta o nível, não fecha o cartão
+            }
             bool ambient = self->view_ == View::kAmbient;
             self->Hide(false);
             if (ambient) {
@@ -263,8 +307,16 @@ void BoxiaUi::Tick() {
     if (view_ == View::kClock || view_ == View::kAmbient) {
         UpdateClock();
     }
+    if (++theme_ticks_ >= 5) {  // uma vez por segundo
+        theme_ticks_ = 0;
+        CheckTheme();
+    }
     bool alert = alert_.exchange(false);
     auto state = Application::GetInstance().GetDeviceState();
+    CheckAlarms(state == kDeviceStateIdle);
+    if (ringing_) {
+        return;  // o alarme fica na tela até alguém tocar nela, chamar o robô ou passar um minuto
+    }
     if (state != kDeviceStateIdle || alert) {
         // Conversa ou alerta: o relógio sai da frente na hora, e depois de um alerta espera mais.
         idle_ms_ = alert ? -kAlertHoldMs : 0;
@@ -297,6 +349,10 @@ void BoxiaUi::Handle(const cJSON* message) {
     const char* view = String(message, "view");
     const cJSON* data = cJSON_GetObjectItemCaseSensitive(message, "data");
     uint32_t duration = static_cast<uint32_t>(Number(message, "duration_ms", kDefaultDurationMs));
+    if (strcmp(view, "config") == 0) {
+        ApplyConfig(data);
+        return;
+    }
     idle_ms_ = 0;
 
     if (strcmp(view, "hide") == 0) {
@@ -313,11 +369,339 @@ void BoxiaUi::Handle(const cJSON* message) {
     } else if (strcmp(view, "agenda") == 0 && data != nullptr) {
         BuildAgenda(data);
         Show(View::kAgenda, duration);
+    } else if (strcmp(view, "level") == 0 && data != nullptr) {
+        BuildLevel(data);
+        Show(View::kLevel, duration);
+    } else if (strcmp(view, "score") == 0 && data != nullptr) {
+        BuildScore(data);
+        Show(View::kScore, duration);
     } else {
         ESP_LOGW(TAG, "Tela desconhecida: %s", view);
         return;
     }
     Enter(root_, 0);
+}
+
+// Alarmes e lembretes
+//
+// Ficam guardados na placa (NVS) e são conferidos pelo relógio dela, então tocam mesmo com a ponte
+// desligada ou sem internet. A ponte cria, lista e cancela pelas ferramentas MCP abaixo.
+
+void BoxiaUi::Start(Display* display, std::function<void()> wake) {
+    if (display == nullptr) {
+        return;
+    }
+    wake_ = std::move(wake);
+    {
+        DisplayLockGuard lock(display);
+        EnsureRoot();
+    }
+    LoadAlarms();
+    RegisterTools();
+    // Se a placa desligou no meio de um alarme, o volume alto ficou gravado: devolve o da pessoa.
+    // O áudio ainda não foi iniciado aqui, então basta corrigir o valor que ele vai ler.
+    Settings settings("boxia", true);
+    int saved = settings.GetInt(kRingVolumeKey, -1);
+    if (saved >= 0) {
+        Settings audio("audio", true);
+        audio.SetInt("output_volume", saved);
+        settings.EraseKey(kRingVolumeKey);
+    }
+}
+
+// O alarme toca mais alto que a conversa. Ao parar, o volume da pessoa volta.
+void BoxiaUi::StopRinging() {
+    if (!ringing_) {
+        return;
+    }
+    ringing_ = false;
+    Application::GetInstance().Schedule([]() {
+        Settings settings("boxia", true);
+        int saved = settings.GetInt(kRingVolumeKey, -1);
+        if (saved >= 0) {
+            Board::GetInstance().GetAudioCodec()->SetOutputVolume(saved);
+            settings.EraseKey(kRingVolumeKey);
+        }
+    });
+}
+
+void BoxiaUi::RegisterTools() {
+    auto& mcp = McpServer::GetInstance();
+    mcp.AddTool("self.boxia.alarm.add",
+        "Schedule an alarm or reminder on the device. `seconds` is the time until it first rings. "
+        "`days` repeats it weekly at that same local time: a bit mask, bit 0 Monday to bit 6 Sunday; "
+        "0 rings once. Returns the alarm id, or 0 if the list is full.",
+        PropertyList({
+            Property("seconds", kPropertyTypeInteger, 5, 31 * 24 * 3600),
+            Property("label", kPropertyTypeString, std::string("")),
+            Property("days", kPropertyTypeInteger, 0, 0, 127),
+        }),
+        [this](const PropertyList& properties) -> ReturnValue {
+            return AddAlarm(properties["seconds"].value<int>(), properties["label"].value<std::string>(),
+                            properties["days"].value<int>());
+        });
+    mcp.AddTool("self.boxia.alarm.list",
+        "List pending alarms as JSON: id, seconds until it rings, label and days (repeat mask, 0 = once).",
+        PropertyList(),
+        [this](const PropertyList&) -> ReturnValue { return ListAlarms(); });
+    mcp.AddTool("self.boxia.alarm.cancel",
+        "Cancel one alarm by id, or all alarms with id 0. Returns how many were cancelled.",
+        PropertyList({Property("id", kPropertyTypeInteger, 0, 0, 1000000)}),
+        [this](const PropertyList& properties) -> ReturnValue { return CancelAlarm(properties["id"].value<int>()); });
+}
+
+void BoxiaUi::LoadAlarms() {
+    Settings settings("boxia", false);
+    cJSON* root = cJSON_Parse(settings.GetString("alarms", "[]").c_str());
+    std::lock_guard<std::mutex> lock(alarms_mutex_);
+    alarms_.clear();
+    const cJSON* item = nullptr;
+    cJSON_ArrayForEach(item, root) {
+        if (alarms_.size() < kMaxAlarms && Number(item, "i") > 0) {
+            const cJSON* at = cJSON_GetObjectItemCaseSensitive(item, "t");
+            alarms_.push_back({Number(item, "i"), cJSON_IsNumber(at) ? static_cast<time_t>(at->valuedouble) : 0,
+                               String(item, "l"), Number(item, "d") & 127});
+        }
+    }
+    cJSON_Delete(root);
+}
+
+// Chamar com alarms_mutex_ travado.
+void BoxiaUi::SaveAlarms() {
+    cJSON* root = cJSON_CreateArray();
+    for (const auto& alarm : alarms_) {
+        cJSON* item = cJSON_CreateObject();
+        cJSON_AddNumberToObject(item, "i", alarm.id);
+        cJSON_AddNumberToObject(item, "t", static_cast<double>(alarm.at));
+        cJSON_AddStringToObject(item, "l", alarm.label.c_str());
+        cJSON_AddNumberToObject(item, "d", alarm.days);
+        cJSON_AddItemToArray(root, item);
+    }
+    char* text = cJSON_PrintUnformatted(root);
+    Settings settings("boxia", true);
+    settings.SetString("alarms", text != nullptr ? text : "[]");
+    cJSON_free(text);
+    cJSON_Delete(root);
+}
+
+int BoxiaUi::AddAlarm(int seconds, const std::string& label, int days) {
+    std::lock_guard<std::mutex> lock(alarms_mutex_);
+    if (alarms_.size() >= kMaxAlarms) {
+        return 0;
+    }
+    int id = 1;
+    for (const auto& alarm : alarms_) {
+        id = std::max(id, alarm.id + 1);
+    }
+    alarms_.push_back({id, time(nullptr) + seconds, label.substr(0, 60), days & 127});
+    SaveAlarms();
+    ESP_LOGI(TAG, "Alarme %d marcado para daqui a %d s (dias %d)", id, seconds, days & 127);
+    return id;
+}
+
+std::string BoxiaUi::ListAlarms() {
+    std::lock_guard<std::mutex> lock(alarms_mutex_);
+    cJSON* root = cJSON_CreateArray();
+    time_t now = time(nullptr);
+    for (const auto& alarm : alarms_) {
+        cJSON* item = cJSON_CreateObject();
+        cJSON_AddNumberToObject(item, "id", alarm.id);
+        cJSON_AddNumberToObject(item, "seconds", static_cast<double>(std::max<time_t>(0, alarm.at - now)));
+        cJSON_AddStringToObject(item, "label", alarm.label.c_str());
+        cJSON_AddNumberToObject(item, "days", alarm.days);
+        cJSON_AddItemToArray(root, item);
+    }
+    char* text = cJSON_PrintUnformatted(root);
+    std::string result = text != nullptr ? text : "[]";
+    cJSON_free(text);
+    cJSON_Delete(root);
+    return result;
+}
+
+int BoxiaUi::CancelAlarm(int id) {
+    std::lock_guard<std::mutex> lock(alarms_mutex_);
+    size_t before = alarms_.size();
+    std::erase_if(alarms_, [id](const Alarm& alarm) { return id == 0 || alarm.id == id; });
+    int removed = static_cast<int>(before - alarms_.size());
+    if (removed > 0) {
+        SaveAlarms();
+    }
+    return removed;
+}
+
+bool BoxiaUi::HasPendingAlarm() {
+    std::lock_guard<std::mutex> lock(alarms_mutex_);
+    return !alarms_.empty() || ringing_;
+}
+
+// Roda na tarefa do LVGL, 5 vezes por segundo.
+void BoxiaUi::CheckAlarms(bool idle) {
+    if (ringing_) {
+        if (!idle) {
+            Hide(true);  // chamaram o robô: o alarme para
+        } else if (++ring_ticks_ >= kRingEveryTicks) {
+            ring_ticks_ = 0;
+            Application::GetInstance().Schedule([]() {
+                // Volume crescente: começa audível e chega ao máximo em poucos toques.
+                auto* codec = Board::GetInstance().GetAudioCodec();
+                Settings settings("boxia", true);
+                int volume = codec->output_volume();
+                if (settings.GetInt(kRingVolumeKey, -1) < 0) {
+                    settings.SetInt(kRingVolumeKey, volume);
+                    volume = std::max(volume, kRingStartVolume);
+                } else {
+                    volume = std::min(100, volume + kRingVolumeStep);
+                }
+                if (volume != codec->output_volume()) {
+                    codec->SetOutputVolume(volume);
+                }
+                Application::GetInstance().PlaySound(Lang::Sounds::OGG_SUCCESS);
+            });
+        }
+        return;
+    }
+    time_t now = time(nullptr);
+    struct tm local;
+    localtime_r(&now, &local);
+    if (!idle || local.tm_year + 1900 < 2024) {
+        return;  // durante a conversa o alarme espera; sem hora certa, também
+    }
+    Alarm due{0, 0, ""};
+    {
+        std::lock_guard<std::mutex> lock(alarms_mutex_);
+        for (auto it = alarms_.begin(); it != alarms_.end(); ++it) {
+            if (it->at <= now) {
+                due = *it;
+                bool missed = now - it->at > kMissedRepeatS;
+                if (it->days != 0) {
+                    it->at = NextOccurrence(it->at, it->days, now);  // repetido: já fica marcado de novo
+                }
+                if (it->days == 0 || it->at == 0) {
+                    alarms_.erase(it);
+                }
+                SaveAlarms();
+                if (due.days != 0 && missed) {
+                    due.id = 0;  // a placa estava desligada na hora: não toca atrasado, só espera o próximo
+                }
+                break;
+            }
+        }
+    }
+    if (due.id == 0) {
+        return;
+    }
+    ESP_LOGI(TAG, "Alarme %d tocando", due.id);
+    Clear();
+    BuildAlarm(due);
+    Show(View::kAlarm, kRingMs);
+    Enter(root_, 0);
+    ringing_ = true;
+    ring_ticks_ = kRingEveryTicks;  // o primeiro toque sai já
+    auto wake = wake_;
+    Application::GetInstance().Schedule([wake]() {
+        if (wake) {
+            wake();  // sai do modo de economia: a tela volta ao brilho normal
+        }
+    });
+}
+
+void BoxiaUi::BuildAlarm(const Alarm& alarm) {
+    struct tm local;
+    localtime_r(&alarm.at, &local);
+
+    lv_obj_t* title = lv_label_create(root_);
+    lv_label_set_text(title, alarm.label.empty() ? "Alarme" : alarm.label.c_str());
+    lv_label_set_long_mode(title, LV_LABEL_LONG_MODE_WRAP);
+    lv_obj_set_width(title, LV_HOR_RES - 32);
+    lv_obj_set_style_text_align(title, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_font(title, TextFont(), 0);
+    lv_obj_set_style_text_color(title, Accent(), 0);
+    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 28);
+    lv_obj_remove_flag(title, LV_OBJ_FLAG_CLICKABLE);
+
+    lv_obj_t* time_label = lv_label_create(root_);
+    lv_label_set_text_fmt(time_label, "%02d:%02d", local.tm_hour, local.tm_min);
+    lv_obj_set_style_text_font(time_label, BigFont(), 0);
+    lv_obj_set_style_text_color(time_label, Text(), 0);
+    lv_obj_align(time_label, LV_ALIGN_CENTER, 0, 14);
+
+    lv_obj_t* hint = lv_label_create(root_);
+    lv_label_set_text(hint, "Toque na tela para parar.");
+    lv_obj_set_style_text_font(hint, TextFont(), 0);
+    lv_obj_set_style_text_color(hint, Muted(), 0);
+    lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, -18);
+}
+
+// Tema automático
+
+void BoxiaUi::ApplyConfig(const cJSON* data) {
+    if (data == nullptr) {
+        return;
+    }
+    Settings settings("boxia", true);
+
+    // Horários do sol: atualizados sempre que a ponte os envia.
+    const cJSON* rise_item = cJSON_GetObjectItemCaseSensitive(data, "sunrise");
+    const cJSON* set_item = cJSON_GetObjectItemCaseSensitive(data, "sunset");
+    if (cJSON_IsNumber(rise_item) && cJSON_IsNumber(set_item)) {
+        int sunrise = rise_item->valueint;
+        int sunset = set_item->valueint;
+        bool valid = sunrise >= 0 && sunset < 24 * 60 && sunset > sunrise;
+        if (valid && (sunrise != sunrise_ || sunset != sunset_)) {
+            sunrise_ = sunrise;
+            sunset_ = sunset;
+            settings.SetInt("rise", sunrise);
+            settings.SetInt("set", sunset);
+        }
+    }
+
+    // Modo: "theme_auto" é a escolha da pessoa (claro ou escuro desligam o automático) e vale até
+    // ela escolher de novo. "theme_auto_default" é o padrão da ponte, usado só enquanto ninguém escolheu.
+    const cJSON* chosen = cJSON_GetObjectItemCaseSensitive(data, "theme_auto");
+    const cJSON* fallback = cJSON_GetObjectItemCaseSensitive(data, "theme_auto_default");
+    bool automatic = theme_auto_;
+    if (cJSON_IsBool(chosen)) {
+        automatic = cJSON_IsTrue(chosen);
+        settings.SetBool("chosen", true);
+        if (automatic) {
+            night_ = -1;  // pedido agora: aplica o tema da hora atual
+        }
+    } else if (cJSON_IsBool(fallback) && !settings.GetBool("chosen", false)) {
+        automatic = cJSON_IsTrue(fallback);
+    }
+    if (automatic != theme_auto_) {
+        theme_auto_ = automatic;
+        night_ = -1;
+        settings.SetBool("auto", automatic);
+    }
+    ESP_LOGI(TAG, "Tema automático: %s (sol das %02d:%02d às %02d:%02d)", theme_auto_ ? "ligado" : "desligado",
+             sunrise_ / 60, sunrise_ % 60, sunset_ / 60, sunset_ % 60);
+}
+
+// No modo automático, acompanha o sol: escuro do pôr ao nascer. Só age quando o período muda.
+void BoxiaUi::CheckTheme() {
+    if (!theme_auto_) {
+        return;
+    }
+    time_t now = time(nullptr);
+    struct tm local;
+    localtime_r(&now, &local);
+    if (local.tm_year + 1900 < 2024) {
+        return;  // hora ainda não sincronizada
+    }
+    int minute = local.tm_hour * 60 + local.tm_min;
+    int night = (minute < sunrise_ || minute >= sunset_) ? 1 : 0;
+    if (night == night_) {
+        return;
+    }
+    night_ = night;
+    Application::GetInstance().Schedule([night]() {
+        Display* display = Board::GetInstance().GetDisplay();
+        LvglTheme* theme = LvglThemeManager::GetInstance().GetTheme(night ? "dark" : "light");
+        if (display != nullptr && theme != nullptr) {
+            display->SetTheme(theme);
+        }
+    });
 }
 
 // Relógio
@@ -326,27 +710,20 @@ void BoxiaUi::BuildClock(bool ambient) {
     lv_obj_t* weekday = lv_label_create(root_);
     lv_obj_set_style_text_font(weekday, TextFont(), 0);
     lv_obj_set_style_text_color(weekday, Muted(), 0);
-    lv_obj_align(weekday, LV_ALIGN_CENTER, 0, -58);
+    lv_obj_align(weekday, LV_ALIGN_CENTER, 0, -52);
 
     time_label_ = lv_label_create(root_);
     lv_obj_set_style_text_font(time_label_, BigFont(), 0);
     lv_obj_set_style_text_color(time_label_, Text(), 0);
-    lv_obj_align(time_label_, LV_ALIGN_CENTER, 0, -6);
+    lv_obj_align(time_label_, LV_ALIGN_CENTER, 0, 0);
 
     date_label_ = lv_label_create(root_);
     lv_obj_set_style_text_font(date_label_, TextFont(), 0);
-    lv_obj_set_style_text_color(date_label_, Text(), 0);
-    lv_obj_align(date_label_, LV_ALIGN_CENTER, 0, 46);
+    // No relógio de repouso a data fica mais discreta: o que importa de longe é a hora.
+    lv_obj_set_style_text_color(date_label_, ambient ? Muted() : Text(), 0);
+    lv_obj_align(date_label_, LV_ALIGN_CENTER, 0, 52);
     lv_obj_set_user_data(date_label_, weekday);
 
-    lv_obj_t* bar = lv_obj_create(root_);
-    lv_obj_set_size(bar, 32, 4);
-    lv_obj_set_style_radius(bar, 2, 0);
-    lv_obj_set_style_border_width(bar, 0, 0);
-    lv_obj_set_style_bg_color(bar, Accent(), 0);
-    lv_obj_set_style_bg_opa(bar, ambient ? LV_OPA_50 : LV_OPA_COVER, 0);
-    lv_obj_align(bar, LV_ALIGN_CENTER, 0, 80);
-    lv_obj_remove_flag(bar, LV_OBJ_FLAG_CLICKABLE);
     last_minute_ = -1;
     UpdateClock();
 }
@@ -447,6 +824,153 @@ void BoxiaUi::BuildWeather(const cJSON* data) {
         Enter(rain, 60 + row * kStaggerMs);
         row++;
     }
+}
+
+// Volume e brilho: o número grande confirma o ajuste feito por voz, e a barra deixa afinar com o dedo.
+// O brilho acompanha o dedo em tempo real. O volume é aplicado ao soltar, porque cada mudança é
+// gravada na memória da placa.
+
+// Placar de um jogo, como num placar de verdade: um time por linha, com o nome à esquerda (a linha
+// inteira para ele, sem cortar a palavra) e os gols grandes à direita. Quem está atrás fica mais
+// apagado. Sem placar (jogo que ainda vai acontecer), o horário ocupa o lugar dos números.
+void BoxiaUi::BuildScore(const cJSON* data) {
+    const int width = LV_HOR_RES - 32;
+    const int two_lines = 2 * lv_font_get_line_height(TextFont());
+    auto text = [this](lv_obj_t* parent, const char* value, lv_color_t color) {
+        lv_obj_t* label = lv_label_create(parent);
+        lv_label_set_text(label, value);
+        lv_obj_set_style_text_font(label, TextFont(), 0);
+        lv_obj_set_style_text_color(label, color, 0);
+        lv_obj_remove_flag(label, LV_OBJ_FLAG_CLICKABLE);
+        return label;
+    };
+    auto header = [&](const char* value, lv_color_t color, lv_align_t align, int y) {
+        lv_obj_t* label = text(root_, value, color);
+        lv_label_set_long_mode(label, LV_LABEL_LONG_MODE_DOTS);
+        lv_obj_set_width(label, width);
+        lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_align(label, align, 0, y);
+    };
+    header(String(data, "league"), Muted(), LV_ALIGN_TOP_MID, 8);
+    header(String(data, "status"), Accent(), LV_ALIGN_TOP_MID, 32);
+    header(String(data, "note"), Muted(), LV_ALIGN_BOTTOM_MID, -8);
+
+    const cJSON* home_score = cJSON_GetObjectItemCaseSensitive(data, "home_score");
+    const cJSON* away_score = cJSON_GetObjectItemCaseSensitive(data, "away_score");
+    if (cJSON_IsNumber(home_score) && cJSON_IsNumber(away_score)) {
+        auto team = [&](const char* name, int goals, bool behind, int y, uint32_t delay) {
+            lv_obj_t* row = lv_obj_create(root_);
+            lv_obj_set_size(row, width, 62);
+            lv_obj_set_style_bg_opa(row, LV_OPA_TRANSP, 0);
+            lv_obj_set_style_border_width(row, 0, 0);
+            lv_obj_set_style_pad_all(row, 0, 0);
+            lv_obj_set_style_pad_column(row, 10, 0);
+            lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+            lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+            lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+            lv_obj_remove_flag(row, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_add_flag(row, LV_OBJ_FLAG_OVERFLOW_VISIBLE);  // os números são mais altos que a linha
+            lv_obj_align(row, LV_ALIGN_TOP_MID, 0, y);
+
+            lv_color_t color = behind ? Muted() : Text();
+            lv_obj_t* label = text(row, name, color);
+            lv_label_set_long_mode(label, LV_LABEL_LONG_MODE_WRAP);  // quebra entre palavras, até duas linhas
+            lv_obj_set_flex_grow(label, 1);
+            lv_obj_set_style_max_height(label, two_lines, 0);
+
+            lv_obj_t* number = lv_label_create(row);
+            lv_label_set_text_fmt(number, "%d", goals);
+            lv_obj_set_style_text_font(number, BigFont(), 0);
+            lv_obj_set_style_text_color(number, color, 0);
+            lv_obj_remove_flag(number, LV_OBJ_FLAG_CLICKABLE);
+            Enter(row, delay);
+        };
+        int home = home_score->valueint;
+        int away = away_score->valueint;
+        team(String(data, "home"), home, home < away, 60, 60);
+        team(String(data, "away"), away, away < home, 124, 60 + kStaggerMs);
+        return;
+    }
+
+    // A fonte grande só tem dígitos e ":": o horário chega da ponte já nesse formato.
+    lv_obj_t* kickoff = lv_label_create(root_);
+    lv_label_set_text(kickoff, String(data, "time", "--:--"));
+    lv_obj_set_style_text_font(kickoff, BigFont(), 0);
+    lv_obj_set_style_text_color(kickoff, Text(), 0);
+    lv_obj_remove_flag(kickoff, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_align(kickoff, LV_ALIGN_TOP_MID, 0, 62);
+    Enter(kickoff, 60);
+
+    lv_obj_t* teams = text(root_, "", Text());
+    lv_label_set_text_fmt(teams, "%s x %s", String(data, "home"), String(data, "away"));
+    lv_label_set_long_mode(teams, LV_LABEL_LONG_MODE_WRAP);
+    lv_obj_set_width(teams, width);
+    lv_obj_set_style_max_height(teams, two_lines, 0);
+    lv_obj_set_style_text_align(teams, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(teams, LV_ALIGN_TOP_MID, 0, 140);
+    Enter(teams, 60 + kStaggerMs);
+}
+
+void BoxiaUi::BuildLevel(const cJSON* data) {
+    level_is_volume_ = strcmp(String(data, "kind", "volume"), "brightness") != 0;
+    int minimum = level_is_volume_ ? 0 : kMinBrightness;
+    int value = LV_CLAMP(minimum, Number(data, "value", 50), 100);
+
+    lv_obj_t* title = lv_label_create(root_);
+    lv_label_set_text(title, level_is_volume_ ? "Volume" : "Brilho");
+    lv_obj_set_style_text_font(title, TextFont(), 0);
+    lv_obj_set_style_text_color(title, Muted(), 0);
+    lv_obj_align(title, LV_ALIGN_CENTER, 0, -70);
+
+    level_label_ = lv_label_create(root_);
+    lv_label_set_text_fmt(level_label_, "%d", value);
+    lv_obj_set_style_text_font(level_label_, BigFont(), 0);
+    lv_obj_set_style_text_color(level_label_, Text(), 0);
+    lv_obj_align(level_label_, LV_ALIGN_CENTER, 0, -18);
+
+    slider_ = lv_slider_create(root_);
+    lv_slider_set_range(slider_, minimum, 100);
+    lv_slider_set_value(slider_, value, LV_ANIM_OFF);
+    lv_obj_set_size(slider_, LV_HOR_RES - 72, 14);
+    lv_obj_align(slider_, LV_ALIGN_CENTER, 0, 58);
+    lv_obj_set_ext_click_area(slider_, 28);  // área de toque bem maior que a barra, para o dedo
+    lv_obj_set_style_bg_color(slider_, Muted(), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(slider_, LV_OPA_30, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(slider_, Accent(), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(slider_, Accent(), LV_PART_KNOB);
+    lv_obj_set_style_pad_all(slider_, 8, LV_PART_KNOB);  // botão de 30 px
+    lv_obj_set_style_border_width(slider_, 3, LV_PART_KNOB);
+    lv_obj_set_style_border_color(slider_, Background(), LV_PART_KNOB);
+    // Enquanto o dedo segura o botão, ele cresce um pouco: confirma que a barra "pegou" o toque.
+    lv_obj_set_style_pad_all(slider_, 11, LV_PART_KNOB | LV_STATE_PRESSED);
+    lv_obj_add_flag(slider_, LV_OBJ_FLAG_EVENT_BUBBLE);  // pausa o tempo do cartão enquanto arrasta
+    lv_obj_add_event_cb(slider_, OnSliderEvent, LV_EVENT_VALUE_CHANGED, this);
+    lv_obj_add_event_cb(slider_, OnSliderEvent, LV_EVENT_RELEASED, this);
+}
+
+void BoxiaUi::OnSliderEvent(lv_event_t* e) {
+    auto* self = static_cast<BoxiaUi*>(lv_event_get_user_data(e));
+    if (self->slider_ == nullptr || self->level_label_ == nullptr) {
+        return;
+    }
+    int value = lv_slider_get_value(self->slider_);
+    lv_label_set_text_fmt(self->level_label_, "%d", value);
+    self->ApplyLevel(value, lv_event_get_code(e) == LV_EVENT_RELEASED);
+}
+
+void BoxiaUi::ApplyLevel(int value, bool final) {
+    bool volume = level_is_volume_;
+    if (volume && !final) {
+        return;
+    }
+    Application::GetInstance().Schedule([volume, value, final]() {
+        auto& board = Board::GetInstance();
+        if (volume) {
+            board.GetAudioCodec()->SetOutputVolume(value);
+        } else if (board.GetBacklight() != nullptr) {
+            board.GetBacklight()->SetBrightness(static_cast<uint8_t>(value), final);
+        }
+    });
 }
 
 // Agenda: lista rolável com o dedo, com inércia e efeito elástico nas pontas.

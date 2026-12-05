@@ -9,6 +9,8 @@ Uso: python3 scripts/patch_xiaozhi.py <pasta do xiaozhi-esp32>
 
 from __future__ import annotations
 
+import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -28,8 +30,53 @@ def patch(root: Path, relative: str, edits: list[tuple[str, str]]) -> None:
     print(f"ok  {relative}")
 
 
+def custom_wake_phrase(root: Path, phrase: str, threshold: int) -> None:
+    """Liga a frase de ativação personalizada nas opções de compilação da placa.
+
+    Usa o MultiNet em inglês da Espressif, que converte o texto em fonemas sozinho. Qualquer frase
+    serve, mas ela é lida com pronúncia do inglês, e a precisão é menor que a dos modelos prontos.
+    """
+    variants = [" ".join(v.split()) for v in phrase.split(";") if v.strip()]
+    path = root / "main" / "boards" / BOARD / "config.json"
+    config = json.loads(path.read_text(encoding="utf-8"))
+    config["builds"][0]["sdkconfig_append"] = [
+        "CONFIG_USE_AFE_WAKE_WORD=n",
+        "CONFIG_USE_CUSTOM_WAKE_WORD=y",
+        "CONFIG_SR_MN_EN_MULTINET7_QUANT=y",
+        f'CONFIG_CUSTOM_WAKE_WORD="{";".join(v.lower() for v in variants)}"',
+        f'CONFIG_CUSTOM_WAKE_WORD_DISPLAY="{variants[0]}"',
+        f"CONFIG_CUSTOM_WAKE_WORD_THRESHOLD={threshold}",
+    ]
+    # Várias grafias separadas por ";" viram vários comandos que acordam o robô: o reconhecedor
+    # aceita qualquer uma, o que ajuda quando a pronúncia varia.
+    patch(root, "scripts/build_default_assets.py", [
+        ('''            "commands": [
+                {
+                    "command": custom_wake_word_config['wake_word'],
+                    "text": custom_wake_word_config['display'],
+                    "action": "wake"
+                }
+            ]''',
+         '''            "commands": [
+                {
+                    "command": variant,
+                    "text": custom_wake_word_config['display'],
+                    "action": "wake"
+                }
+                for variant in custom_wake_word_config['wake_word'].split(';')
+            ]'''),
+    ])
+    path.write_text(json.dumps(config, indent=4, ensure_ascii=False) + "\n", encoding="utf-8")
+    print(f"ok  frase de ativação personalizada, {len(variants)} grafia(s), limiar {threshold}%")
+
+
 def main() -> None:
-    root = Path(sys.argv[1]).resolve()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("source")
+    parser.add_argument("--frase", default="")
+    parser.add_argument("--limiar", type=int, default=20)
+    args = parser.parse_args()
+    root = Path(args.source).resolve()
 
     # Código do Boxia, fonte dos números, idioma pt-BR e coleção de emojis grandes.
     patch(root, "main/CMakeLists.txt", [
@@ -146,6 +193,7 @@ def main() -> None:
         InitializeButtons();''',
          '''        InitializeSt7789Display();
         InitializeButtons();
+        boxia::BoxiaUi::GetInstance().Start(display_, [this]() { power_save_timer_->WakeUp(); });
         if (cst816d_ != nullptr) {
             boxia::BoxiaUi::GetInstance().RegisterTouch(display_, [this](int& x, int& y) {
                 const auto& point = cst816d_->GetTouchPoint();
@@ -157,7 +205,15 @@ def main() -> None:
                 return true;
             });
         }'''),
+        # Com alarme marcado a placa não desliga sozinha: desligada, ele não tocaria.
+        ('            ESP_LOGI(TAG, "Shutting down");\n',
+         '            if (boxia::BoxiaUi::GetInstance().HasPendingAlarm()) {\n'
+         '                return;\n'
+         '            }\n'
+         '            ESP_LOGI(TAG, "Shutting down");\n'),
     ])
+    if args.frase:
+        custom_wake_phrase(root, args.frase, args.limiar)
     print("Mudanças do Boxia aplicadas.")
 
 

@@ -9,8 +9,11 @@
 #include <lvgl.h>
 
 #include <atomic>
+#include <ctime>
 #include <functional>
+#include <mutex>
 #include <string>
+#include <vector>
 
 class Display;
 
@@ -22,6 +25,13 @@ public:
     using TouchReader = std::function<bool(int& x, int& y)>;
 
     static BoxiaUi& GetInstance();
+
+    // Liga as telas, os alarmes e as ferramentas do Boxia. `wake` tira a placa do modo de economia
+    // (tela escurecida) quando um alarme toca. Chamado no construtor da placa.
+    void Start(Display* display, std::function<void()> wake);
+
+    // Com alarme marcado, a placa não pode desligar para economizar bateria: ele não tocaria.
+    bool HasPendingAlarm();
 
     // Registra o toque da placa como entrada do LVGL (rolagem e toques nos cartões).
     // Recebe o display direto: é chamado dentro do construtor da placa, quando Board::GetInstance()
@@ -39,7 +49,14 @@ public:
     bool IsCardVisible() const { return visible_; }
 
 private:
-    enum class View { kNone, kClock, kWeather, kAgenda, kAmbient };
+    enum class View { kNone, kClock, kWeather, kAgenda, kLevel, kScore, kAlarm, kAmbient };
+
+    struct Alarm {
+        int id;
+        time_t at;  // no relógio da placa
+        std::string label;
+        int days = 0;  // bits 0 a 6: segunda a domingo. 0: toca uma vez só
+    };
 
     BoxiaUi() = default;
     void EnsureRoot();
@@ -48,7 +65,22 @@ private:
     void BuildClock(bool ambient);
     void BuildWeather(const cJSON* data);
     void BuildAgenda(const cJSON* data);
+    void BuildLevel(const cJSON* data);
+    void BuildScore(const cJSON* data);
+    void ApplyLevel(int value, bool final);
+    static void OnSliderEvent(lv_event_t* e);
     void UpdateClock();
+    void ApplyConfig(const cJSON* data);
+    void RegisterTools();
+    int AddAlarm(int seconds, const std::string& label, int days);
+    std::string ListAlarms();
+    int CancelAlarm(int id);
+    void LoadAlarms();
+    void SaveAlarms();
+    void CheckAlarms(bool idle);
+    void BuildAlarm(const Alarm& alarm);
+    void StopRinging();
+    void CheckTheme();
     void Clear();
     void Tick();
 
@@ -69,6 +101,9 @@ private:
     lv_obj_t* root_ = nullptr;
     lv_obj_t* time_label_ = nullptr;
     lv_obj_t* date_label_ = nullptr;
+    lv_obj_t* slider_ = nullptr;
+    lv_obj_t* level_label_ = nullptr;
+    bool level_is_volume_ = true;
     lv_timer_t* hide_timer_ = nullptr;
     lv_timer_t* tick_timer_ = nullptr;
     View view_ = View::kNone;
@@ -76,6 +111,20 @@ private:
     std::atomic<bool> alert_{false};
     int idle_ms_ = 0;
     int last_minute_ = -1;
+
+    // Tema automático: escuro entre o pôr e o nascer do sol (minutos desde a meia-noite).
+    bool theme_auto_ = false;
+    int sunrise_ = 360;
+    int sunset_ = 1080;
+    int night_ = -1;  // -1: ainda não avaliado
+    int theme_ticks_ = 0;
+
+    // Alarmes e lembretes: guardados na placa, para tocarem mesmo sem a ponte.
+    std::mutex alarms_mutex_;
+    std::vector<Alarm> alarms_;
+    std::function<void()> wake_;
+    bool ringing_ = false;
+    int ring_ticks_ = 0;
 };
 
 }  // namespace boxia

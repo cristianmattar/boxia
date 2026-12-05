@@ -11,6 +11,10 @@ Uma derivação pequena do [XiaoZhi ESP32](https://github.com/78/xiaozhi-esp32) 
 | O toque só inicia ou para a conversa | Tocar num cartão o dispensa; fora dos cartões, o toque continua iniciando a conversa |
 | Rosto de 32 px | **Rosto de 128 px** e ícones de clima no mesmo estilo |
 | Tela parada quando ocioso | **Relógio de repouso** depois de 20 segundos sem conversa; tocar nele acorda o robô |
+| Sem cartão de jogo | **Placar** em tela cheia, com os times e a situação da partida |
+| Sem alarmes | **Alarmes, timers e lembretes** (também os que se repetem na semana) guardados na placa: tocam e aparecem na tela mesmo com a ponte desligada |
+| Volume e brilho só por voz | **Barra na tela** para ajustar volume e brilho com o dedo |
+| Tema trocado só por comando | **Tema automático**: escuro do pôr ao nascer do sol (com `TEMA=auto` na ponte) |
 | Interface em português de Portugal | Interface em **português do Brasil** |
 | Duas palavras de ativação ("Hi, ESP" e uma em chinês) | Uma só: **"Jarvis"**, com menos disparos por engano |
 
@@ -54,6 +58,15 @@ BOXIA_WAKE_WORD=wn9_hiesp
 
 A lista de modelos disponíveis aparece com `./build.sh --listar-palavras`.
 
+**Frase própria (experimental).** Para usar uma frase que não está na lista, defina `BOXIA_WAKE_PHRASE` no `firmware/.env`:
+
+```
+BOXIA_WAKE_PHRASE=Ola Robo
+BOXIA_WAKE_THRESHOLD=20
+```
+
+A frase é reconhecida pelo modelo de comandos em inglês da Espressif, que converte o texto em sons sozinho. Por isso use só letras sem acento, e espere menos precisão que a de um modelo pronto: a frase é lida com pronúncia do inglês. O limiar vai de 1 a 99. Valores menores deixam o robô mais sensível, com mais disparos por engano.
+
 ## Gravar na placa
 
 Conecte a placa pelo USB e rode:
@@ -88,6 +101,23 @@ A ponte envia pela conexão da placa:
 | `weather` | `city`, `temp`, `desc`, `icon` (`w_sun`, `w_sun_cloud`, `w_cloud`, `w_rain`, `w_storm`, `w_fog`, `w_snow`, `w_moon`, `w_moon_cloud`) e `days` com `label`, `min`, `max`, `rain` |
 | `agenda` | `title` e `items` com `time` e `title` |
 | `hide` | nenhum: fecha o cartão |
+| `score` | `home`, `away`, `league`, `status` e `note` (textos curtos). Com `home_score` e `away_score`, mostra o placar; sem eles, mostra `time` (`HH:MM`), o horário do jogo |
+| `level` | `kind` (`volume` ou `brightness`) e `value` de 0 a 100: mostra a barra que a pessoa arrasta |
+| `config` | `sunrise` e `sunset` em minutos desde a meia-noite; `theme_auto` (escolha da pessoa) ou `theme_auto_default` (padrão da ponte, usado enquanto ninguém escolheu) |
+
+## Alarmes e lembretes
+
+Os alarmes ficam na memória da placa e são conferidos pelo relógio dela. A ponte usa três ferramentas MCP que o firmware oferece:
+
+| Ferramenta | Parâmetros | Retorno |
+|---|---|---|
+| `self.boxia.alarm.add` | `seconds` (de 5 segundos a 31 dias, até o primeiro toque), `label` (opcional) e `days` (opcional) | Número do alarme, ou 0 se a lista estiver cheia (8 alarmes) |
+| `self.boxia.alarm.list` | nenhum | Lista em JSON com `id`, `seconds` até tocar, `label` e `days` |
+| `self.boxia.alarm.cancel` | `id` (0 cancela todos) | Quantos alarmes foram cancelados |
+
+`days` faz o alarme se repetir toda semana no mesmo horário local. É uma máscara de bits: o bit 0 é a segunda-feira e o bit 6 é o domingo. Assim, 31 são os dias úteis e 127 são todos os dias. Com 0, o alarme toca uma vez só. Se a placa estava desligada na hora de um alarme repetido, ele não toca atrasado: fica para o próximo dia marcado.
+
+Na hora marcada a placa acende a tela, mostra o lembrete e toca por até um minuto. O toque não depende do volume da conversa: começa em pelo menos 70% e sobe até 100% em poucos segundos. Quando o alarme para, o volume anterior volta. Tocar na tela ou chamar o robô para o alarme. Se a placa estiver no meio de uma conversa, o alarme espera ela terminar. Enquanto houver alarme marcado, a placa não desliga sozinha para economizar bateria.
 
 ## Licenças
 
