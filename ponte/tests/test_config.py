@@ -276,3 +276,49 @@ def test_numero_invalido_encerra_com_mensagem(carregar_config: Carregar, variave
     with pytest.raises(SystemExit) as erro:
         carregar_config(**{variavel: "abc"})
     assert variavel in str(erro.value)
+
+
+# Pesquisa na internet
+
+
+def test_pesquisa_automatica_liga_com_o_login_do_claude(carregar_config: Carregar) -> None:
+    assert carregar_config(CLAUDE_CODE_OAUTH_TOKEN="token-de-teste").search == "claude"
+    assert carregar_config(CLAUDE_CODE_OAUTH_TOKEN="", PESQUISA_GEMINI_API_KEY="").search == ""
+
+
+@pytest.mark.parametrize(("valor", "esperado"), [("claude", "claude"), ("nao", ""), ("não", ""), ("AUTO", "")])
+def test_pesquisa_escolhida_no_env(carregar_config: Carregar, valor: str, esperado: str) -> None:
+    assert carregar_config(PESQUISA=valor, CLAUDE_CODE_OAUTH_TOKEN="").search == esperado
+
+
+def test_pesquisa_desligada_mesmo_com_login(carregar_config: Carregar) -> None:
+    assert carregar_config(PESQUISA="nao", CLAUDE_CODE_OAUTH_TOKEN="token-de-teste").search == ""
+
+
+def test_pesquisa_invalida_encerra_com_mensagem(carregar_config: Carregar) -> None:
+    with pytest.raises(SystemExit) as erro:
+        carregar_config(PESQUISA="bing")
+    assert "PESQUISA" in str(erro.value)
+
+
+def test_modelo_da_pesquisa(carregar_config: Carregar) -> None:
+    assert carregar_config().search_model == ""  # vazio: o padrão de cada provedor
+    assert carregar_config(PESQUISA_MODELO="claude-sonnet-5-5").search_model == "claude-sonnet-5-5"
+
+
+def test_pesquisa_pelo_gemini_exige_a_chave_propria(carregar_config: Carregar) -> None:
+    with pytest.raises(SystemExit) as erro:
+        carregar_config(PESQUISA="gemini")
+    assert "PESQUISA_GEMINI_API_KEY" in str(erro.value)
+    assert carregar_config(PESQUISA="gemini", PESQUISA_GEMINI_API_KEY="chave-de-teste").search == "gemini"
+
+
+def test_pesquisa_automatica_prefere_o_gemini_e_deixa_o_claude_de_reserva(carregar_config: Carregar) -> None:
+    cfg = carregar_config(PESQUISA_GEMINI_API_KEY="chave-de-teste", CLAUDE_CODE_OAUTH_TOKEN="token-de-teste")
+    assert cfg.search == "gemini+claude"
+    assert carregar_config(PESQUISA_GEMINI_API_KEY="chave-de-teste", CLAUDE_CODE_OAUTH_TOKEN="").search == "gemini"
+
+
+def test_limite_diario_de_pesquisas(carregar_config: Carregar) -> None:
+    assert carregar_config().search_per_day == 50
+    assert carregar_config(PESQUISA_MAX_DIA="5").search_per_day == 5

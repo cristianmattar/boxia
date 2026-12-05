@@ -4,6 +4,8 @@
   um cartão (relógio, clima ou compromissos).
 - ajustar_volume, ajustar_brilho, mudar_tema e estado_do_aparelho: repassadas à placa pelo MCP.
   Só aparecem para o modelo se a placa conectada tiver a ferramenta correspondente.
+- criar_alarme, listar_alarmes e cancelar_alarme: alarmes guardados na placa (firmware Boxia).
+- pesquisar_na_internet: repassa a pergunta ao provedor de pesquisa e mostra o placar, se houver.
 - encerrar_conversa: tratada pela sessão, que fecha a conversa depois da despedida.
 
 O clima vem do Open-Meteo (https://open-meteo.com), gratuito para uso não comercial, sem chave:
@@ -17,22 +19,28 @@ import asyncio
 import ipaddress
 import logging
 from collections.abc import Awaitable, Callable
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
 import aiohttp
 
-from ..device import BRIGHTNESS, STATUS, THEME, VOLUME, DeviceTools
+from ..device import ALARM_ADD, ALARM_CANCEL, ALARM_LIST, BRIGHTNESS, STATUS, THEME, VOLUME, DeviceTools
 from . import cards
 from .calendar import PERIODS, Calendar
+from .search import Search, SearchError
 
 log = logging.getLogger(__name__)
 
 # Mostra um cartão: recebe os dados (para placas com as telas nativas do Boxia) e a função que
 # desenha o PNG (para placas com o firmware oficial, que só mostram imagens).
 Render = Callable[[int, str], bytes]
-ShowCard = Callable[[dict[str, Any], Render], Awaitable[None]]
+ShowCard = Callable[[dict[str, Any], Render | None], Awaitable[None]]
+# Tempo da barra de volume e brilho na tela, contado a partir do último toque.
+_LEVEL_MS = 4000
+# Aplica o modo de tema escolhido pela pessoa: "claro", "escuro" ou "automatico".
+SetTheme = Callable[[str], Awaitable[None]]
+THEME_MODES = ("claro", "escuro", "automatico")
 
 _GEOCODING = "https://geocoding-api.open-meteo.com/v1/search"
 _FORECAST = "https://api.open-meteo.com/v1/forecast"
@@ -65,8 +73,9 @@ _LEVEL = {"type": "OBJECT", "properties": {"nivel": {"type": "INTEGER", "descrip
 _BASE: list[dict[str, Any]] = [
     {
         "name": END_CONVERSATION,
-        "description": "Encerra a conversa e para de ouvir. Chame quando a pessoa se despedir, agradecer "
-        "encerrando ou pedir para parar. Despeça-se em poucas palavras na mesma resposta.",
+        "description": "Encerra a conversa e para de ouvir. Chame só quando a pessoa se despedir (tchau, até "
+        "mais), disser que não precisa de mais nada ou pedir para parar. Nunca chame por não conseguir "
+        "atender um pedido: nesse caso explique e continue a conversa. Despeça-se em poucas palavras.",
     },
     {
         "name": "data_e_hora",
@@ -100,6 +109,66 @@ _AGENDA = {
     },
 }
 
+# Alarmes e lembretes. Ficam na placa (firmware Boxia) e tocam mesmo com a ponte desligada.
+_MAX_ALARM_S = 31 * 24 * 3600
+_DAY_KEYS = ("seg", "ter", "qua", "qui", "sex", "sab", "dom")
+_DAY_ALIASES = {**{key: day for day, key in enumerate(_DAY_KEYS)}, "sáb": 5}
+# Atalhos que o modelo às vezes manda no lugar da lista de dias.
+_DAY_GROUPS = {
+    "todos": 127, "todos_os_dias": 127, "todos os dias": 127, "diario": 127, "diário": 127,
+    "dias_uteis": 31, "dias uteis": 31, "dias úteis": 31, "uteis": 31, "úteis": 31,
+    "fim_de_semana": 96, "fim de semana": 96, "fins de semana": 96,
+}  # fmt: skip
+_ALARMS: list[dict[str, Any]] = [
+    {
+        "name": "criar_alarme",
+        "description": "Cria um alarme, timer ou lembrete que toca no robô. Informe 'em_minutos' para prazos "
+        "curtos (timer) ou 'quando' para um horário. Para repetir toda semana (todos os dias, dias úteis, "
+        "só às segundas), informe 'repetir' e, em 'quando', só o horário. Chame data_e_hora antes se não "
+        "souber a data de hoje.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "em_minutos": {"type": "INTEGER", "description": "Daqui a quantos minutos tocar."},
+                "quando": {
+                    "type": "STRING",
+                    "description": "Data e hora local no formato AAAA-MM-DDTHH:MM, por exemplo 2026-12-08T07:00. "
+                    "Com 'repetir', só o horário: HH:MM.",
+                },
+                "repetir": {
+                    "type": "ARRAY",
+                    "items": {"type": "STRING", "enum": list(_DAY_KEYS)},
+                    "description": "Dias da semana em que o alarme se repete. Dias úteis: seg, ter, qua, qui e sex. "
+                    "Todos os dias: os sete. Omita para tocar uma vez só.",
+                },
+                "rotulo": {"type": "STRING", "description": "Texto curto do lembrete, por exemplo 'Tirar o bolo'."},
+            },
+        },
+    },
+    {"name": "listar_alarmes", "description": "Lista os alarmes e lembretes marcados no robô."},
+    {
+        "name": "cancelar_alarme",
+        "description": "Cancela um alarme pelo número dele (veja em listar_alarmes), ou todos com numero 0.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {"numero": {"type": "INTEGER", "description": "Número do alarme. 0 cancela todos."}},
+            "required": ["numero"],
+        },
+    },
+]
+
+_SEARCH: dict[str, Any] = {
+    "name": "pesquisar_na_internet",
+    "description": "Pesquisa na internet o que é recente ou que você não sabe com certeza: notícias, resultados "
+    "e horários de jogos, preços, lançamentos, pessoas e lugares. Leva alguns segundos. Passe a pergunta "
+    "completa, com nomes e datas, porque quem pesquisa não ouviu a conversa.",
+    "parameters": {
+        "type": "OBJECT",
+        "properties": {"pergunta": {"type": "STRING", "description": "O que pesquisar, em uma frase completa."}},
+        "required": ["pergunta"],
+    },
+}
+
 # Ferramentas da placa: (nome para o modelo, ferramenta MCP, declaração).
 _DEVICE: list[tuple[str, str, dict[str, Any]]] = [
     ("ajustar_volume", VOLUME, {"description": "Ajusta o volume do alto-falante do robô.", "parameters": _LEVEL}),
@@ -108,10 +177,11 @@ _DEVICE: list[tuple[str, str, dict[str, Any]]] = [
         "mudar_tema",
         THEME,
         {
-            "description": "Muda o tema da tela do robô para claro ou escuro.",
+            "description": "Escolhe o tema da tela do robô: claro, escuro ou automatico "
+            "(escuro do pôr ao nascer do sol). Claro e escuro valem até a pessoa escolher outro.",
             "parameters": {
                 "type": "OBJECT",
-                "properties": {"tema": {"type": "STRING", "enum": ["claro", "escuro"]}},
+                "properties": {"tema": {"type": "STRING", "enum": list(THEME_MODES)}},
                 "required": ["tema"],
             },
         },
@@ -154,11 +224,90 @@ def _weather_view(weather: dict[str, Any], now: datetime) -> dict[str, Any]:
     }
 
 
+_SUN_CACHE: dict[tuple[str, str], tuple[int, int]] = {}
+
+
+def _minutes(iso_time: str) -> int:
+    """'2026-12-05T05:12' para minutos desde a meia-noite."""
+    hour, minute = iso_time.rsplit("T", 1)[1].split(":")[:2]
+    return int(hour) * 60 + int(minute)
+
+
 def _is_public(ip: str) -> bool:
     try:
         return ipaddress.ip_address(ip).is_global
     except ValueError:
         return False
+
+
+def _alarm_days(value: Any) -> int | None:
+    """Dias de repetição como máscara de bits (segunda = bit 0). 0: toca uma vez. None: pedido inválido."""
+    if value in (None, "", []):
+        return 0
+    items = value if isinstance(value, (list, tuple)) else str(value).replace(";", ",").split(",")
+    mask = 0
+    for item in items:
+        key = str(item).strip().lower()
+        if key in _DAY_GROUPS:
+            mask |= _DAY_GROUPS[key]
+        elif key[:3] in _DAY_ALIASES:
+            mask |= 1 << _DAY_ALIASES[key[:3]]
+        else:
+            return None
+    return mask
+
+
+def _days_text(mask: int) -> str:
+    """Como falar a repetição: 'todos os dias', 'de segunda a sexta', 'segunda, quarta e sexta'."""
+    if mask == 127:
+        return "todos os dias"
+    if mask == 31:
+        return "de segunda a sexta"
+    if mask == 96:
+        return "aos sábados e domingos"
+    names = [_WEEKDAYS[day].removesuffix("-feira") for day in range(7) if mask & (1 << day)]
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " e " + names[-1]
+
+
+def _alarm_seconds(args: dict[str, Any], now: datetime, days: int = 0) -> int | None:
+    """Segundos até o alarme tocar pela primeira vez. None se o pedido for inválido.
+
+    Sem repetição: 'em_minutos' ou 'quando' (data e hora local). Com repetição (`days`), vale só o
+    horário, e a primeira vez é o próximo dia marcado em que esse horário ainda não passou.
+    """
+    minutes = args.get("em_minutos")
+    when = str(args.get("quando") or "").strip()
+    if minutes is not None:
+        try:
+            moment = now + timedelta(seconds=round(float(minutes) * 60))
+        except (TypeError, ValueError, OverflowError):
+            return None
+    else:
+        try:
+            if days and "T" not in when and " " not in when:
+                hour, minute = (int(part) for part in when.split(":")[:2])
+                moment = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+            else:
+                moment = datetime.fromisoformat(when)
+        except ValueError:
+            return None
+        moment = moment.replace(tzinfo=now.tzinfo) if moment.tzinfo is None else moment.astimezone(now.tzinfo)
+    if days:
+        first = now.replace(hour=moment.hour, minute=moment.minute, second=0, microsecond=0)
+        for _ in range(8):
+            if first > now + timedelta(seconds=5) and days & (1 << first.weekday()):
+                break
+            first += timedelta(days=1)
+        moment = first
+    seconds = round((moment - now).total_seconds())
+    return seconds if seconds >= 5 else None
+
+
+def _theme_mode(value: Any) -> str:
+    text = str(value or "").strip().lower()
+    if text.startswith("auto"):
+        return "automatico"
+    return "escuro" if text.startswith(("esc", "dark")) else "claro"
 
 
 def _clamp(value: Any) -> int:
@@ -174,6 +323,8 @@ class Tools:
         device: DeviceTools | None = None,
         calendar: Calendar | None = None,
         show_card: ShowCard | None = None,
+        set_theme: SetTheme | None = None,
+        search: Search | None = None,
     ) -> None:
         self._timezone = timezone
         self._default_city = default_city
@@ -181,12 +332,23 @@ class Tools:
         self._device = device
         self._calendar = calendar
         self._show_card = show_card
+        self._set_theme = set_theme
+        self._search = search
         self._located: str | None = None
         self._card_tasks: set[asyncio.Task[None]] = set()
 
     @property
     def has_device_tools(self) -> bool:
         return any(self._device_has(mcp) for _, mcp, _ in _DEVICE)
+
+    @property
+    def has_alarms(self) -> bool:
+        """Alarmes existem só no firmware Boxia. Antes de a placa informar as ferramentas, has() já nega."""
+        return self._device is not None and self._device.has(ALARM_ADD)
+
+    @property
+    def has_search(self) -> bool:
+        return self._search is not None
 
     @property
     def has_screen(self) -> bool:
@@ -202,6 +364,10 @@ class Tools:
         if self._calendar is not None:
             result.append(_AGENDA)
         result += [{"name": name, **decl} for name, mcp, decl in _DEVICE if self._device_has(mcp)]
+        if self.has_alarms:
+            result += _ALARMS
+        if self._search is not None:
+            result.append(_SEARCH)
         return result
 
     async def call(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -228,6 +394,10 @@ class Tools:
                     lambda w, t: cards.agenda_card(title, events, w, t),
                 )
                 return {"periodo": title, "compromissos": events}
+            if name in ("criar_alarme", "listar_alarmes", "cancelar_alarme") and self.has_alarms:
+                return await self._alarm_call(name, args)
+            if name == "pesquisar_na_internet" and self._search is not None:
+                return await self._search_call(str(args.get("pergunta") or ""))
             for tool_name, mcp, _ in _DEVICE:
                 if name == tool_name and self._device is not None and self._device_has(mcp):
                     return await self._device_call(name, mcp, args)
@@ -246,20 +416,94 @@ class Tools:
         if name == "ajustar_volume":
             level = _clamp(args.get("nivel", 50))
             await self._device.call(mcp, {"volume": level})
+            self._level("volume", level)
             return {"ok": True, "volume": level}
         if name == "ajustar_brilho":
             level = _clamp(args.get("nivel", 50))
             await self._device.call(mcp, {"brightness": level})
+            self._level("brightness", level)
             return {"ok": True, "brilho": level}
         if name == "mudar_tema":
-            theme = "dark" if str(args.get("tema", "escuro")).startswith("esc") else "light"
+            mode = _theme_mode(args.get("tema"))
+            if self._set_theme is not None:
+                await self._set_theme(mode)  # a sessão cuida do modo automático e de avisar a placa
+                return {"ok": True, "tema": mode}
+            if mode == "automatico":
+                return {"erro": "O tema automático não está disponível nesta placa."}
+            theme = "dark" if mode == "escuro" else "light"
             await self._device.call(mcp, {"theme": theme})
             self._device.remember_theme(theme)
-            return {"ok": True, "tema": "escuro" if theme == "dark" else "claro"}
+            return {"ok": True, "tema": mode}
         status = await self._device.call(mcp)
         return status if isinstance(status, dict) else {"estado": status}
 
-    def _card(self, native: dict[str, Any], render: Render) -> None:
+    # Alarmes
+
+    def _when_text(self, moment: datetime) -> str:
+        return (
+            f"{_WEEKDAYS[moment.weekday()]}, {moment.day} de {_MONTHS[moment.month - 1]}, "
+            f"{moment.hour:02d}:{moment.minute:02d}"
+        )
+
+    async def _alarm_call(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        assert self._device is not None
+        now = datetime.now(ZoneInfo(self._timezone))
+        if name == "listar_alarmes":
+            items = await self._device.call(ALARM_LIST)
+            alarms = [
+                {
+                    "numero": int(item.get("id", 0)),
+                    "quando": self._when_text(now + timedelta(seconds=int(item.get("seconds", 0)))),
+                    "rotulo": str(item.get("label", "")),
+                    **({"repete": _days_text(int(item["days"]) & 127)} if int(item.get("days") or 0) & 127 else {}),
+                }
+                for item in (items if isinstance(items, list) else [])
+                if isinstance(item, dict)
+            ]
+            return {"alarmes": alarms}
+        if name == "cancelar_alarme":
+            removed = await self._device.call(ALARM_CANCEL, {"id": max(0, int(args.get("numero") or 0))})
+            return {"ok": True, "cancelados": int(removed or 0)}
+        days = _alarm_days(args.get("repetir"))
+        if days is None:
+            return {"erro": "Em 'repetir', use os dias: seg, ter, qua, qui, sex, sab, dom."}
+        seconds = _alarm_seconds(args, now, days)
+        if seconds is None:
+            if days:
+                return {"erro": "Para um alarme que se repete, informe o horário em 'quando', no formato HH:MM."}
+            return {"erro": "Informe 'em_minutos' ou 'quando' no formato AAAA-MM-DDTHH:MM, num momento futuro."}
+        if seconds > _MAX_ALARM_S:
+            return {"erro": "O alarme pode ser marcado para no máximo 31 dias à frente."}
+        label = " ".join(str(args.get("rotulo") or "").split())[:60]
+        request: dict[str, Any] = {"seconds": seconds, "label": label}
+        if days:
+            request["days"] = days
+        number = await self._device.call(ALARM_ADD, request)
+        if not number:
+            return {"erro": "A lista de alarmes está cheia (8). Cancele algum antes de criar outro."}
+        result = {"ok": True, "numero": int(number), "quando": self._when_text(now + timedelta(seconds=seconds))}
+        if days:
+            result["repete"] = _days_text(days)
+        return result
+
+    # Pesquisa
+
+    async def _search_call(self, question: str) -> dict[str, Any]:
+        assert self._search is not None
+        try:
+            found = await self._search.search(question, now_text(self._timezone))
+        except SearchError as exc:
+            return {"erro": str(exc)}
+        if found.score is not None:
+            score = found.score
+            self._card({"view": "score", "data": score}, lambda w, t: cards.score_card(score, w, t))
+        return {"resposta": found.answer, "origem": "pesquisa na internet feita agora"}
+
+    def _level(self, kind: str, value: int) -> None:
+        """Barra arrastável de volume ou brilho. Só existe no firmware Boxia, por isso não tem imagem."""
+        self._card({"view": "level", "data": {"kind": kind, "value": value}, "duration_ms": _LEVEL_MS}, None)
+
+    def _card(self, native: dict[str, Any], render: Render | None) -> None:
         """Mostra um cartão na tela em segundo plano, sem atrasar a resposta falada."""
         if self._show_card is None:
             return
@@ -274,6 +518,40 @@ class Tools:
         task = asyncio.create_task(run())
         self._card_tasks.add(task)
         task.add_done_callback(self._card_tasks.discard)
+
+    # Sol
+
+    async def sun_times(self) -> tuple[int, int] | None:
+        """Nascer e pôr do sol de hoje na cidade padrão, em minutos desde a meia-noite local."""
+        try:
+            city = await self._where()
+            if not city:
+                return None
+            key = (city.lower(), datetime.now(ZoneInfo(self._timezone)).date().isoformat())
+            if key in _SUN_CACHE:
+                return _SUN_CACHE[key]
+            async with aiohttp.ClientSession(timeout=_TIMEOUT) as http:
+                async with http.get(_GEOCODING, params={"name": city, "count": 1, "language": "pt"}) as r:
+                    found = (await r.json()).get("results") or []
+                if not found:
+                    return None
+                params = {
+                    "latitude": found[0]["latitude"],
+                    "longitude": found[0]["longitude"],
+                    "daily": "sunrise,sunset",
+                    "timezone": self._timezone,
+                    "forecast_days": 1,
+                }
+                async with http.get(_FORECAST, params=params) as r:
+                    daily = (await r.json())["daily"]
+            times = (_minutes(daily["sunrise"][0]), _minutes(daily["sunset"][0]))
+            if len(_SUN_CACHE) >= 32:
+                _SUN_CACHE.clear()
+            _SUN_CACHE[key] = times
+            return times
+        except Exception as exc:  # noqa: BLE001 (sem os horários, vale o padrão de 6h às 18h)
+            log.warning("Não foi possível obter o nascer e o pôr do sol (%s).", type(exc).__name__)
+            return None
 
     # Clima
 

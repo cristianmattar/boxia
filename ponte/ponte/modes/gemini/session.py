@@ -18,7 +18,9 @@ import re
 import time
 import uuid
 from collections.abc import Coroutine
+from datetime import datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import numpy as np
 from aiohttp import WSMsgType, web
@@ -27,12 +29,14 @@ from google.genai import types
 
 from ...assistant.calendar import Calendar
 from ...assistant.emotions import emotion_for
+from ...assistant.memory import Memory
 from ...assistant.persona import build_prompt
+from ...assistant.search import Search
 from ...assistant import cards
 from ...assistant.tools import END_CONVERSATION, Render, Tools
 from ...audio import FRAME_MS, IN_RATE, OUT_FRAME_SAMPLES, OUT_RATE, OpusDecoder, OpusEncoder
 from ...config import Config
-from ...device import PREVIEW_IMAGE, DeviceTools
+from ...device import PREVIEW_IMAGE, THEME, DeviceTools
 from ...images import IMAGE_PATH, IMAGES
 from ...voices import TextToSpeech
 
@@ -41,11 +45,13 @@ log = logging.getLogger(__name__)
 # Quantos quadros de áudio a ponte manda adiantados em relação ao tempo real.
 _LEAD_FRAMES = 6
 _FRAME_S = FRAME_MS / 1000
+_MIN_IDLE_S = 3  # abaixo disso a pessoa não teria tempo de responder a uma pergunta
+_ANSWER_WAIT_S = 45  # espera máxima por uma resposta do Gemini que está demorando
 _FRAME_BYTES = OUT_FRAME_SAMPLES * 2
 _SENTENCE_END = re.compile(r"[.!?…]\s*$")
 # Despedidas em português. Complementa a ferramenta encerrar_conversa, que o modelo nem sempre chama.
 _FAREWELL = re.compile(
-    r"\b(tchau|até mais|até logo|até amanhã|até depois|até a próxima|falou|fui|pode parar|para de ouvir|"
+    r"\b(tchau|ciao|até mais|até logo|até amanhã|até depois|até a próxima|falou|fui|pode parar|para de ouvir|"
     r"encerrar a conversa|pode desligar)\b",
     re.IGNORECASE,
 )
@@ -56,6 +62,17 @@ _SEARCH_RETRY_S = 3600
 # Tempo do cartão nativo na tela. Pausa enquanto o dedo está na tela (agenda rolando).
 _NATIVE_CARD_MS = 14000
 _search_blocked_until = 0.0
+
+# Firmware oficial: modo de tema escolhido por voz em cada placa. Fica só em memória; ao reiniciar
+# a ponte, volta a valer o padrão (TEMA). No firmware Boxia a escolha fica guardada na placa.
+_THEME_MODES: dict[str, str] = {}
+
+
+def _remember_theme_mode(device: str, mode: str) -> None:
+    _THEME_MODES.pop(device, None)
+    while len(_THEME_MODES) >= 64:
+        del _THEME_MODES[next(iter(_THEME_MODES))]
+    _THEME_MODES[device] = mode
 
 # Gênero das vozes pré-definidas mais usadas. Voz fora da lista: sem instrução de gênero.
 VOICE_FEMININE = {
@@ -70,7 +87,11 @@ VOICE_FEMININE = {
 }
 
 def live_config(
-    cfg: Config, resume_handle: str | None, assistant_tools: Tools, search: bool | None = None
+    cfg: Config,
+    resume_handle: str | None,
+    assistant_tools: Tools,
+    search: bool | None = None,
+    memory: list[tuple[str, str]] | None = None,
 ) -> types.LiveConnectConfig:
     use_search = cfg.gemini_search if search is None else search
     declarations = [types.FunctionDeclaration.model_validate(d) for d in assistant_tools.declarations()]
@@ -85,10 +106,14 @@ def live_config(
             timezone=cfg.timezone,
             text_to_speech=False,
             tools=True,
-            search=use_search,
+            search=use_search or assistant_tools.has_search,
+            search_tool=assistant_tools.has_search,
             device_tools=assistant_tools.has_device_tools,
             screen=assistant_tools.has_screen,
             calendar=assistant_tools.has_calendar,
+            alarms=assistant_tools.has_alarms,
+            memory=memory,
+            owner=cfg.owner_name,
         ),
         speech_config=types.SpeechConfig(
             voice_config=types.VoiceConfig(
@@ -115,6 +140,10 @@ def _summary(name: str, result: dict[str, Any]) -> str:
         with_people = sum(1 for e in events if e.get("participantes"))
         plural = "compromisso" if count == 1 else "compromissos"
         return f"{result.get('periodo')}: {count} {plural}, {with_people} com participantes"
+    if name == "pesquisar_na_internet":
+        return f"resposta com {len(str(result.get('resposta', '')))} caracteres"
+    if name == "listar_alarmes":
+        return f"{len(result.get('alarmes', []))} alarme(s)"  # os lembretes são pessoais: só a contagem
     if name == "previsao_do_tempo":
         now = result.get("agora", {})
         return f"{result.get('cidade', '')}: {now.get('temperatura_c')}°, {now.get('tempo')}"
@@ -134,6 +163,8 @@ class GeminiSession:
         device: str,
         client_ip: str = "",
         calendar: Calendar | None = None,
+        memory: Memory | None = None,
+        searcher: Search | None = None,
     ) -> None:
         self._ws = ws
         self._cfg = cfg
@@ -143,11 +174,14 @@ class GeminiSession:
         self._session_id = str(uuid.uuid4())
         self._client_ip = client_ip
         self._calendar = calendar
+        self._memory = memory
+        self._searcher = searcher
+        self._theme_synced = False
         self._board: DeviceTools | None = None  # ferramentas da placa (MCP), se ela anunciar
         self._background: set[asyncio.Task[None]] = set()
         self._native_cards = False
         self._tool_pending = False  # ferramenta chamada, resposta falada ainda por vir
-        self._tools = Tools(cfg.timezone, cfg.default_city, client_ip, calendar=calendar)
+        self._tools = Tools(cfg.timezone, cfg.default_city, client_ip, calendar=calendar, search=searcher)
         self._decoder = OpusDecoder()
         self._encoder = OpusEncoder()
 
@@ -157,7 +191,9 @@ class GeminiSession:
         self._connect_lock = asyncio.Lock()
         self._resume_handle: str | None = None
         # Desligada sozinha se o Google recusar a busca por cota.
-        self._search = cfg.gemini_search and time.monotonic() >= _search_blocked_until
+        # Com a pesquisa por ferramenta (Claude), a busca do próprio Gemini fica de fora: as duas
+        # juntas confundem o modelo, e na camada grátis o Google recusa a dele.
+        self._search = cfg.gemini_search and searcher is None and time.monotonic() >= _search_blocked_until
 
         self._listening = False
         self._speaking = False
@@ -270,7 +306,12 @@ class GeminiSession:
                 board,
                 self._calendar,
                 self._show_card if can_show else None,
+                self._set_theme_mode,
+                self._searcher,
             )
+            if not self._theme_synced:
+                self._theme_synced = True
+                self._spawn(self._sync_theme())
             stack = contextlib.AsyncExitStack()
             try:
                 live = await self._open(stack)
@@ -295,7 +336,8 @@ class GeminiSession:
     async def _open(self, stack: contextlib.AsyncExitStack) -> Any:
         """Abre a sessão. Se a busca do Google for recusada por cota, tenta de novo sem ela."""
         def connect(search: bool) -> Any:
-            config = live_config(self._cfg, self._resume_handle, self._tools, search=search)
+            recent = self._memory.recent(self._device) if self._memory is not None else None
+            config = live_config(self._cfg, self._resume_handle, self._tools, search=search, memory=recent)
             return self._client.aio.live.connect(model=self._cfg.gemini_model, config=config)
 
         try:
@@ -403,7 +445,8 @@ class GeminiSession:
             self._turn_done = False
             self._listening = False
             user = self._user_text.strip()
-            log.info("[%s] você: %r", self._device, user)
+            if user:  # a resposta que vem depois de uma ferramenta não tem fala nova da pessoa
+                log.info("[%s] você: %r", self._device, user)
             if _FAREWELL.search(user) and not self._end_after_turn:
                 self._end_after_turn = True
                 log.info("[%s] despedida reconhecida na fala: a conversa será encerrada após a resposta.", self._device)
@@ -456,6 +499,8 @@ class GeminiSession:
         if self._sentence.strip():
             await self._send({"type": "tts", "state": "sentence_start", "text": self._sentence.strip()})
         log.info("[%s] robô: %s", self._device, self._bot_text.strip())
+        if self._memory is not None:
+            self._memory.add(self._device, self._user_text, self._bot_text)
         await self._send({"type": "tts", "state": "stop"})
         self._reset_turn()
         if self._end_after_turn:
@@ -481,15 +526,27 @@ class GeminiSession:
         self._sentence = ""
         self._last_activity = time.monotonic()
 
+    def _silence_limit(self) -> float:
+        """Segundos de silêncio tolerados agora.
+
+        Depois que o robô termina de falar, bastam alguns segundos sem resposta para parar de ouvir.
+        Enquanto a pessoa já falou e a resposta (ou uma ferramenta) ainda está a caminho, a espera é
+        maior: encerrar ali cortaria uma resposta que só está demorando.
+        """
+        limit = max(_MIN_IDLE_S, self._cfg.gemini_idle_s)
+        if self._tool_pending or self._user_text.strip():
+            return max(limit, _ANSWER_WAIT_S)
+        return limit
+
     async def _idle_watchdog(self) -> None:
-        """Encerra a conversa depois de um tempo sem fala, para não enviar silêncio ao Gemini à toa."""
-        limit = self._cfg.gemini_idle_s
+        """Para de ouvir depois de alguns segundos de silêncio, como numa conversa que acabou."""
         while True:
-            await asyncio.sleep(5)
+            await asyncio.sleep(1)
             if self._speaking:
                 continue
-            if time.monotonic() - self._last_activity > limit:
-                log.info("[%s] %d s sem conversa: encerrando.", self._device, limit)
+            silence = time.monotonic() - self._last_activity
+            if silence > self._silence_limit():
+                log.info("[%s] %d s de silêncio: conversa encerrada.", self._device, silence)
                 await self._ws.close()
                 return
 
@@ -510,13 +567,68 @@ class GeminiSession:
         await asyncio.sleep(max(0.0, start + len(packets) * _FRAME_S - time.monotonic()))
         await self._send({"type": "tts", "state": "stop"})
 
-    async def _show_card(self, native: dict[str, Any], render: Render) -> None:
+    async def _sync_theme(self) -> None:
+        """No começo da conversa, deixa a placa pronta para o tema automático.
+
+        Firmware Boxia: a placa guarda o modo escolhido e os horários do sol, e troca sozinha mesmo
+        sem conversa. A ponte só atualiza os horários e informa o padrão (TEMA), que vale enquanto
+        ninguém escolheu um tema por voz.
+        Firmware oficial: a ponte só alcança a placa durante uma conversa, então acerta o tema aqui.
+        """
+        if self._native_cards:
+            data: dict[str, Any] = {"theme_auto_default": self._cfg.theme_auto}
+            times = await self._tools.sun_times()
+            if times is not None:
+                data["sunrise"], data["sunset"] = times
+            await self._send({"type": "boxia", "view": "config", "data": data})
+            return
+        mode = _THEME_MODES.get(self._device, "automatico" if self._cfg.theme_auto else "")
+        if mode == "automatico":
+            await self._follow_sun()
+
+    async def _set_theme_mode(self, mode: str) -> None:
+        """Aplica a escolha da pessoa: claro, escuro ou automatico. A escolha sai do automático."""
+        if mode == "automatico":
+            if self._native_cards:
+                data: dict[str, Any] = {"theme_auto": True}
+                times = await self._tools.sun_times()
+                if times is not None:
+                    data["sunrise"], data["sunset"] = times
+                await self._send({"type": "boxia", "view": "config", "data": data})
+            else:
+                _remember_theme_mode(self._device, mode)
+                await self._follow_sun()
+            return
+        theme = "dark" if mode == "escuro" else "light"
+        if self._native_cards:
+            await self._send({"type": "boxia", "view": "config", "data": {"theme_auto": False}})
+        else:
+            _remember_theme_mode(self._device, mode)
+        if self._board is not None:
+            await self._board.call(THEME, {"theme": theme})
+            self._board.remember_theme(theme)
+
+    async def _follow_sun(self) -> None:
+        """Firmware oficial: escuro do pôr ao nascer do sol, conferido agora."""
+        board = self._board
+        if board is None:
+            return
+        await board.ready(timeout=6.0)
+        sunrise, sunset = await self._tools.sun_times() or (6 * 60, 18 * 60)
+        now = datetime.now(ZoneInfo(self._cfg.timezone))
+        minute = now.hour * 60 + now.minute
+        wanted = "dark" if minute < sunrise or minute >= sunset else "light"
+        if board.known and board.has(THEME) and board.theme != wanted:
+            await board.call(THEME, {"theme": wanted})
+            board.remember_theme(wanted)
+
+    async def _show_card(self, native: dict[str, Any], render: Render | None) -> None:
         """Mostra o cartão: nativo no firmware Boxia, ou como imagem no firmware oficial."""
         if self._native_cards:
-            await self._send({"type": "boxia", **native, "duration_ms": _NATIVE_CARD_MS})
+            await self._send({"type": "boxia", "duration_ms": _NATIVE_CARD_MS, **native})
             return
-        if self._board is None:
-            return
+        if self._board is None or render is None:
+            return  # cartão que só existe no firmware Boxia
         board = self._board
         # Na primeira conversa a lista da placa pode ainda estar chegando.
         await board.ready(timeout=6.0)

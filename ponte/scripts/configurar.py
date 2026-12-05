@@ -172,9 +172,10 @@ def main() -> None:
     values["PLACAS_PERMITIDAS"] = macs
 
     values["ROBO_NOME"] = ask("Nome do robô (opcional)", values.get("ROBO_NOME", ""))
+    values["SEU_NOME"] = ask("Seu nome, para o robô chamar você por ele (opcional)", values.get("SEU_NOME", ""))
     values["CIDADE_PADRAO"] = ask("Cidade para o clima (auto: detecta pela internet)", values.get("CIDADE_PADRAO", "auto"))
 
-    write_env({k: v for k, v in values.items() if v != "" or k in ("PLACAS_PERMITIDAS", "ROBO_NOME")})
+    write_env({k: v for k, v in values.items() if v != "" or k in ("PLACAS_PERMITIDAS", "ROBO_NOME", "SEU_NOME")})
     ota = f"{values['PUBLIC_URL']}/xiaozhi/ota/{values['PONTE_SEGREDO']}/"
     print(f"\nPronto. Configuração salva em {ENV}.")
     print("\nPróximos passos:")

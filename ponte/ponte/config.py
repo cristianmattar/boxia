@@ -58,12 +58,19 @@ class Config:
     gemini_model: str
     gemini_voice: str
     gemini_search: bool
+    search: str  # provedores da pesquisa, em ordem: "claude", "gemini", "gemini+claude" ou vazio
+    search_model: str  # vazio: o padrão de cada provedor
+    search_gemini_api_key: str
+    search_per_day: int
     gemini_idle_s: int
     max_sessions: int
+    memory_min: int
+    theme_auto: bool
     max_session_s: int
     timezone: str
     default_city: str
     robot_name: str
+    owner_name: str
     agenda_urls: tuple[str, ...]
     claude_effort: Effort
     public_url: str
@@ -195,6 +202,26 @@ def load_config() -> Config:
         raise SystemExit(
             f"FUSO_HORARIO inválido: {timezone!r}. Use um nome como America/Sao_Paulo ou America/Manaus."
         ) from None
+    theme = env("TEMA", "manual").strip().lower()
+    if theme not in ("auto", "manual"):
+        raise SystemExit(f"TEMA inválido: {theme!r}. Use 'auto' (escuro do pôr ao nascer do sol) ou 'manual'.")
+    search = env("PESQUISA", "auto").strip().lower()
+    if search not in ("auto", "claude", "gemini", "nao", "não"):
+        raise SystemExit(
+            f"PESQUISA inválida: {search!r}. Use 'auto', 'gemini' (busca do Google, com chave própria), "
+            "'claude' (pesquisa pelo Claude da assinatura) ou 'nao'."
+        )
+    search_key = env("PESQUISA_GEMINI_API_KEY", "").strip()
+    if search == "gemini" and not search_key:
+        raise SystemExit(
+            "PESQUISA=gemini precisa de PESQUISA_GEMINI_API_KEY: a chave de um projeto com cobrança ativada, "
+            "separada da GEMINI_API_KEY. Veja docs/modo-gemini-live.md."
+        )
+    if search == "auto":  # usa o que estiver configurado: o Gemini primeiro (mais rápido), o Claude de reserva
+        available = [name for name, ready in (("gemini", search_key), ("claude", env("CLAUDE_CODE_OAUTH_TOKEN", "").strip())) if ready]
+        search = "+".join(available)
+    elif search not in ("claude", "gemini"):
+        search = ""
     devices = frozenset(
         normalize_mac(item) for item in env("PLACAS_PERMITIDAS", "").replace(";", ",").split(",") if item.strip()
     )
@@ -206,12 +233,19 @@ def load_config() -> Config:
         gemini_model=env("GEMINI_MODEL", "gemini-3.8-live").strip(),
         gemini_voice=env("GEMINI_VOICE", "Kore").strip(),
         gemini_search=env("GEMINI_BUSCA", "1").strip() in ("1", "true", "sim"),
-        gemini_idle_s=_number(int, "GEMINI_INATIVIDADE_S", "120"),
+        search=search,
+        search_model=env("PESQUISA_MODELO", "").strip(),
+        search_gemini_api_key=search_key,
+        search_per_day=max(1, _number(int, "PESQUISA_MAX_DIA", "50")),
+        gemini_idle_s=_number(int, "GEMINI_INATIVIDADE_S", "10"),
         max_sessions=_number(int, "MAX_SESSOES", "4"),
+        memory_min=_number(int, "MEMORIA_MIN", "120"),
+        theme_auto=theme == "auto",
         max_session_s=_number(int, "MAX_SESSAO_S", "1800"),
         timezone=timezone,
         default_city=env("CIDADE_PADRAO", "").strip(),
         robot_name=env("ROBO_NOME", "").strip(),
+        owner_name=" ".join(env("SEU_NOME", "").split())[:40],
         agenda_urls=tuple(u.strip() for u in env("AGENDA_ICS", "").replace(" ", ",").split(",") if u.strip()),
         claude_effort=cast(Effort, effort),
         public_url=public_url,

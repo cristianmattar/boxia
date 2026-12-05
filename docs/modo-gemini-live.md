@@ -48,7 +48,14 @@ Reinicie a ponte (`docker compose up -d` no Docker, ou `.venv/bin/python -m pont
 | `GEMINI_MODEL` | `gemini-3.8-live` | Modelo do Gemini Live. |
 | `GEMINI_VOICE` | `Kore` | Voz. Femininas: `Kore`, `Aoede`, `Leda`, `Zephyr`. Masculinas: `Puck`, `Charon`, `Fenrir`, `Orus`. O robô fala de si no gênero da voz. |
 | `GEMINI_BUSCA` | `1` | Permite pesquisar no Google. `0` desliga. |
-| `GEMINI_INATIVIDADE_S` | `120` | Segundos sem conversa até a ponte encerrar a sessão, para não enviar silêncio ao Google à toa. |
+| `MEMORIA_MIN` | `120` | Memória de curto prazo: por quantos minutos o robô lembra das últimas trocas de cada placa. `0` desliga. |
+| `TEMA` | `manual` | Tema padrão até alguém escolher por voz. `auto`: escuro do pôr ao nascer do sol, na cidade de `CIDADE_PADRAO`. |
+| `SEU_NOME` | vazio | Seu nome, para o robô chamar você por ele. |
+| `PESQUISA` | `auto` | Quem pesquisa na internet: `auto` (o Gemini, se houver chave própria, com o Claude de reserva), `gemini`, `claude` ou `nao`. |
+| `PESQUISA_GEMINI_API_KEY` | vazio | Chave de um projeto com cobrança ativada, usada só para a busca do Google. |
+| `PESQUISA_MODELO` | vazio | Modelo que pesquisa, quando há um provedor só. O padrão é `gemini-3.5-flash` ou `claude-haiku-5-5`. |
+| `PESQUISA_MAX_DIA` | `50` | Máximo de pesquisas por dia, para o uso caber na cota grátis do Google. |
+| `GEMINI_INATIVIDADE_S` | `10` | Segundos de silêncio, depois da resposta do robô, até ele parar de ouvir (mínimo 3). Para falar de novo, diga a palavra de ativação ou toque na tela. |
 
 ## Ferramentas, tela e rosto
 
@@ -61,7 +68,12 @@ O Gemini usa ferramentas durante a conversa. As da placa só aparecem se ela as 
 | "O que eu tenho hoje?" | Lê a agenda do Google e mostra os **compromissos** (precisa de `AGENDA_ICS`) |
 | "Quem vai estar na reunião das 11h?" | Diz os **participantes** do compromisso, sem contar você e quem recusou o convite |
 | "Aumenta o volume", "diminui o brilho" | Ajusta a placa pelas ferramentas dela |
-| "Põe o tema claro" | Troca o tema da tela |
+| "Tema claro", "tema escuro", "tema automático" | Escolhe o modo do tema da tela |
+| "Coloca um alarme para as 7h", "me lembra do remédio em 30 minutos" | Marca o **alarme ou lembrete** na placa (precisa do firmware Boxia) |
+| "Me acorda às 7h de segunda a sexta", "todo dia às 22h me lembra do remédio" | Cria um alarme que **se repete** nos dias escolhidos |
+| "Quais alarmes eu tenho?", "cancela o alarme" | Lista ou cancela os alarmes marcados |
+| "Quanto foi o jogo do Brasil?", "quais as notícias de hoje?" | **Pesquisa na internet**, responde e, se for um jogo, mostra o **placar** na tela |
+| "Conta uma história", "me conta uma curiosidade" | Conversa livre: histórias, piadas, explicações e jogos de perguntas |
 | "Você é muito fofa!" | O rosto fica **apaixonado** e a resposta é carinhosa |
 | "Kkkk", "que engraçado" | O rosto **ri** |
 | "Tchau!" | Despede-se e encerra a conversa |
@@ -69,6 +81,8 @@ O Gemini usa ferramentas durante a conversa. As da placa só aparecem se ela as 
 Como funciona por dentro:
 - **Cartões:** a ponte desenha o PNG no tamanho da tela e a placa o baixa por um endereço aleatório que expira em 5 minutos. Placas sem tela colorida não recebem cartões.
 - **Rosto:** a emoção vem do que você disse, detectada na própria ponte, sem custo e antes da resposta começar. A placa não envia toques na tela ao servidor, então o carinho é pela voz.
+- **Alarmes:** a ponte só converte o pedido em segundos. Quem guarda e toca é a placa, então o alarme funciona com a ponte desligada ou sem internet. São até 8 alarmes, com no máximo 31 dias de antecedência. O toque começa em pelo menos 70% do volume e sobe até 100%, mesmo com a conversa em volume baixo. Com um alarme marcado, a placa não desliga sozinha para economizar bateria.
+- **Pesquisa:** a camada grátis do Gemini não pesquisa no Google. A ponte então oferece ao modelo a ferramenta `pesquisar_na_internet`, respondida por um provedor de pesquisa. O robô avisa antes que vai pesquisar. Veja [Pesquisa na internet](#pesquisa-na-internet).
 - **Agenda:** usa o endereço secreto no formato iCal do Google Agenda, só leitura, atualizado a cada 5 minutos. Para criar eventos seria preciso OAuth, ainda não implementado.
 
 ### Configurar a agenda
@@ -84,6 +98,44 @@ python3 scripts/configurar.py agenda
 4. Reinicie a ponte com `docker compose up -d`. O log mostra `agenda do Google` na linha do modo.
 
 O endereço secreto dá acesso de leitura à agenda sem login: trate como senha. Se vazar, use **Redefinir** no Google Agenda e adicione o novo. Para remover todas: `python3 scripts/configurar.py agenda --limpar`.
+
+## Pesquisa na internet
+
+Há dois provedores. Com os dois configurados, a ponte usa o Gemini e recorre ao Claude se ele falhar.
+
+| Provedor | Tempo | Custo | O que precisa |
+|---|---|---|---|
+| Claude | 10 a 20 segundos | Nenhum além da assinatura | `CLAUDE_CODE_OAUTH_TOKEN`, o mesmo do modo Claude |
+| Gemini | Poucos segundos | Centavos por mês em uso doméstico | `PESQUISA_GEMINI_API_KEY`, de um projeto com cobrança ativada |
+
+O Claude roda só com a ferramenta de busca, sem acesso a arquivos ou comandos. A pergunta pesquisada é enviada ao provedor (Anthropic ou Google). A ponte faz no máximo 30 pesquisas por hora e `PESQUISA_MAX_DIA` por dia, e reaproveita a resposta de uma pergunta repetida em seguida.
+
+### Chave do Gemini só para a pesquisa
+
+A busca do Google só funciona em projetos com cobrança ativada. Para a conversa por voz continuar grátis, use **dois projetos**: o da `GEMINI_API_KEY` fica sem cobrança, e um projeto novo, com cobrança, serve só para pesquisar.
+
+1. No [Google AI Studio](https://aistudio.google.com/apikey), clique em **Criar chave de API** e escolha **criar um projeto novo**. Não use o projeto da chave de voz.
+2. Na lista de chaves, no projeto novo, clique em **Configurar faturamento** e vincule uma conta de faturamento.
+3. No [Console do Google Cloud](https://console.cloud.google.com/billing/budgets), crie um **orçamento** só para esse projeto, com alertas por e-mail. O orçamento avisa, mas não bloqueia o gasto: quem limita o uso é o `PESQUISA_MAX_DIA` da ponte.
+4. No `.env`, preencha `PESQUISA_GEMINI_API_KEY` com a chave nova e reinicie a ponte. A linha de início passa a mostrar "pesquisa pelo Gemini".
+
+O Google oferece uma cota mensal grátis de buscas e cobra por busca feita depois dela, além dos tokens de texto de cada resposta. Uma pergunta pode gerar mais de uma busca. Confira os valores atuais na [página de preços](https://ai.google.dev/gemini-api/docs/pricing) antes de ativar.
+
+## Memória de curto prazo
+
+Cada vez que a placa acorda, o Gemini começa uma conversa nova. Para a conversa seguinte ter contexto ("e amanhã?" depois de perguntar do clima), a ponte guarda as últimas 8 trocas de cada placa por `MEMORIA_MIN` minutos e as entrega ao modelo no começo da conversa.
+
+- A memória fica só na memória da ponte: nada vai para o disco, e tudo some quando ela reinicia.
+- Ela não guarda fatos para sempre. Para o robô saber o seu nome, use `SEU_NOME`.
+
+## Tema da tela
+
+O tema tem três modos, escolhidos por voz: "tema claro", "tema escuro" ou "tema automático". No automático, a tela fica escura do pôr ao nascer do sol da sua cidade (horários do Open-Meteo).
+
+- **Claro e escuro são escolhas fixas:** valem até você pedir outro modo. Pedir um deles sai do automático.
+- **`TEMA` no `.env` é só o padrão**, usado enquanto ninguém escolheu um modo por voz: `auto` ou `manual`.
+- **Firmware Boxia:** a escolha e os horários do sol ficam guardados na placa, que troca o tema sozinha na hora certa, mesmo sem conversa e depois de reiniciar.
+- **Firmware oficial:** a ponte só alcança a placa durante uma conversa, então acerta o tema no começo de cada uma. A escolha por voz fica na memória da ponte e volta ao padrão quando ela reinicia.
 
 ## Como funciona
 
@@ -102,4 +154,4 @@ O endereço secreto dá acesso de leitura à agenda sem login: trate como senha.
 | Log: `plano pago sem saldo` | A chave é de um projeto com faturamento ligado | Criar a chave num projeto sem faturamento, ou adicionar saldo no AI Studio |
 | Log: `recusou a busca na internet por cota` | Cota de busca da camada grátis | Nada a fazer: a conversa continua sem busca. Para desligar a tentativa, use `GEMINI_BUSCA=0` |
 | O robô responde em português de Portugal ou em outra língua | O modelo escolheu o idioma pelo áudio | Falar uma frase completa em português; testar outra voz |
-| A conversa encerra sozinha | Tempo de inatividade atingido | Aumentar `GEMINI_INATIVIDADE_S` |
+| O robô para de ouvir cedo demais | O tempo de silêncio está curto para o seu ritmo | Aumentar `GEMINI_INATIVIDADE_S` |

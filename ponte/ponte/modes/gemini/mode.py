@@ -9,6 +9,8 @@ from google import genai
 from google.genai import types
 
 from ...assistant.calendar import Calendar
+from ...assistant.memory import Memory
+from ...assistant.search import Search, make_search
 from ...config import Config
 from ...voices import make_tts
 from .session import GeminiSession
@@ -25,8 +27,20 @@ class GeminiMode:
         self._tts = make_tts(cfg)
         # Compartilhada entre as conversas, para aproveitar o cache da agenda.
         self._calendar = Calendar(list(cfg.agenda_urls), cfg.timezone) if cfg.agenda_urls else None
+        # Memória de curto prazo, por placa, só em RAM.
+        self._memory = Memory(cfg.memory_min * 60)
+        # Pesquisa na internet: uma só para todas as conversas, para o limite por hora valer no total.
+        self._search: Search | None = make_search(
+            cfg.search, cfg.search_model, cfg.search_gemini_api_key, cfg.scratch_dir, cfg.search_per_day
+        )
         extras = ", agenda do Google" if self._calendar else ""
+        if self._search is not None:
+            extras += f", pesquisa pelo {self._search.name}"
+        if self._memory.enabled:
+            extras += f", memória de {cfg.memory_min} min"
         self.description = f"Gemini Live ({cfg.gemini_model}, voz {cfg.gemini_voice}{extras})"
 
     async def handle(self, ws: web.WebSocketResponse, device: str, client_ip: str) -> None:
-        await GeminiSession(ws, self._cfg, self._client, self._tts, device, client_ip, self._calendar).run()
+        await GeminiSession(
+            ws, self._cfg, self._client, self._tts, device, client_ip, self._calendar, self._memory, self._search
+        ).run()

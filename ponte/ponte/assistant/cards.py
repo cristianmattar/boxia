@@ -125,13 +125,11 @@ def _biggest(draw: ImageDraw.ImageDraw, text: str, max_width: float, start: int,
 def clock_card(now: datetime, width: int = CARD_WIDTH, theme: str = "light") -> bytes:
     p = palette(theme)
     s = width / CARD_WIDTH
-    image, draw = _canvas(width, round(120 * s))
+    image, draw = _canvas(width, round(104 * s))
     _center(draw, width, 4 * s, _WEEKDAYS[now.weekday()], _font(round(15 * s)), p.muted)
     clock = f"{now.hour:02d}:{now.minute:02d}"
     _center(draw, width, 26 * s, clock, _biggest(draw, clock, width - 4 * s, round(44 * s)), p.text)
     _center(draw, width, 80 * s, f"{now.day} de {_MONTHS[now.month - 1]}", _font(round(15 * s)), p.text)
-    bar = 28 * s
-    draw.rounded_rectangle([(width - bar) / 2, 108 * s, (width + bar) / 2, 111 * s], radius=2, fill=p.accent)
     return _png(image)
 
 
@@ -282,4 +280,40 @@ def agenda_card(title: str, events: list[dict[str, Any]], width: int = CARD_WIDT
         more = len(events) - len(shown)
         label = "mais 1 compromisso" if more == 1 else f"mais {more} compromissos"
         draw.text((2 * s, 158 * s), label, font=_font(round(10 * s)), fill=p.muted)
+    return _png(image)
+
+
+# Placar
+
+
+def score_card(view: dict[str, Any], width: int = CARD_WIDTH, theme: str = "light") -> bytes:
+    """Placar de um jogo: campeonato, situação e um time por linha, com os gols à direita.
+
+    O nome ocupa a linha inteira, para não ser cortado. Sem placar, mostra o horário do jogo.
+    """
+    p = palette(theme)
+    s = width / CARD_WIDTH
+    image, draw = _canvas(width, round(112 * s))
+    small = _font(round(11 * s))
+    _center(draw, width, 1 * s, _fit(draw, str(view.get("league", "")), small, width - 4 * s), small, p.muted)
+    _center(draw, width, 15 * s, _fit(draw, str(view.get("status", "")), small, width - 4 * s), small, p.accent)
+    home, away = str(view.get("home", "")), str(view.get("away", ""))
+    if "home_score" not in view:
+        kickoff = str(view.get("time", ""))
+        _center(draw, width, 30 * s, kickoff, _biggest(draw, kickoff, width - 8 * s, round(40 * s)), p.text)
+        for row, line in enumerate(_wrap(draw, f"{home} x {away}", small, width - 4 * s)):
+            _center(draw, width, (80 + row * 14) * s, line, small, p.text)
+        return _png(image)
+    big = _font(round(28 * s), bold=True)
+    goals = (int(view["home_score"]), int(view["away_score"]))
+    for row, team in enumerate((home, away)):
+        y = (34 + row * 38) * s
+        color = p.muted if goals[row] < goals[1 - row] else p.text  # quem está atrás fica mais apagado
+        number = str(goals[row])
+        number_width = draw.textlength(number, font=big)
+        draw.text((width - 3 * s - number_width, y), number, font=big, fill=color)
+        lines = _wrap(draw, team, small, width - 10 * s - number_width)
+        top = y + (34 * s - len(lines) * 13 * s) / 2
+        for index, line in enumerate(lines):
+            draw.text((3 * s, top + index * 13 * s), line, font=small, fill=color)
     return _png(image)

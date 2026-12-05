@@ -35,6 +35,7 @@ def system_prompt(cfg: Config) -> str:
         text_to_speech=True,
         tools=False,
         search=False,
+        owner=cfg.owner_name,
     )
 
 

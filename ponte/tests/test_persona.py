@@ -117,3 +117,25 @@ def test_texto_nao_deixa_marcadores_sem_preencher() -> None:
         texto = montar(**opcoes)
         assert "{" not in texto and "}" not in texto
         assert "\n\n\n" not in texto
+
+
+# Personalidade: conversar é a função principal, as ferramentas só somam.
+
+
+def test_prompt_convida_a_contar_historias_e_ter_iniciativa() -> None:
+    for ferramentas in (True, False):
+        texto = montar(tools=ferramentas)
+        assert "contar histórias e piadas" in texto
+        assert "Tenha iniciativa" in texto
+        assert "podem ser mais longas" in texto
+
+
+def test_limites_valem_so_para_acoes_e_oferecem_alternativa() -> None:
+    texto = montar(tools=True)
+    assert "a imaginação é livre" in texto
+    assert "ofereça algo que consiga" in texto
+
+
+def test_sem_ferramentas_o_prompt_nao_lista_ferramentas() -> None:
+    assert "Com ferramentas" not in montar(tools=False)
+    assert "Com ferramentas, você também consegue: dizer a hora" in montar(tools=True)

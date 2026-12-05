@@ -26,6 +26,10 @@ THEME = "self.screen.set_theme"
 STATUS = "self.get_device_status"
 SCREEN_INFO = "self.screen.get_info"
 PREVIEW_IMAGE = "self.screen.preview_image"
+# Ferramentas do firmware Boxia: alarmes e lembretes guardados na própria placa.
+ALARM_ADD = "self.boxia.alarm.add"
+ALARM_LIST = "self.boxia.alarm.list"
+ALARM_CANCEL = "self.boxia.alarm.cancel"
 
 # Ferramentas padrão do firmware XiaoZhi, assumidas enquanto a placa ainda não respondeu à lista.
 # Chamar uma que a placa não tenha só devolve erro, e o modelo explica à pessoa.
