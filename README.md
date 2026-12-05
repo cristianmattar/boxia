@@ -27,7 +27,11 @@ O Boxia troca esse servidor por um seu, a **ponte**. A placa continua a mesma. O
 | "Vai chover amanhã?" | Consulta a previsão da sua cidade e mostra o cartão do clima |
 | "O que eu tenho essa semana?" | Lê a sua agenda do Google e lista os compromissos, que você rola com o dedo |
 | "Quem vai estar na reunião das 11h?" | Diz os participantes do compromisso |
-| "Aumenta o volume", "tema escuro" | Ajusta a própria placa |
+| "Aumenta o volume", "tema escuro" | Ajusta a própria placa e mostra uma barra que você arrasta com o dedo |
+| "Me lembra de tirar o bolo em 20 minutos" | Marca o lembrete na placa, que toca e mostra o aviso na hora (firmware Boxia) |
+| "Me acorda às 7h de segunda a sexta" | Cria um alarme que se repete nos dias escolhidos |
+| "Quanto foi o jogo do Brasil?" | Pesquisa na internet, responde e mostra o placar na tela |
+| "Conta uma história", "me conta uma piada" | Conversa, brinca e puxa assunto, como um companheiro de mesa |
 | "Você é demais!" | O rosto reage, e a resposta vem com carinho |
 | "Tchau!" | Despede-se e para de ouvir |
 
@@ -90,6 +94,9 @@ O firmware oficial mostra os cartões pequenos e por pouco tempo, e o toque só 
 - Cartões nativos em tela cheia, nas cores do tema.
 - Agenda que rola com o dedo.
 - Relógio de repouso quando o robô está parado.
+- Alarmes, timers e lembretes guardados na placa, inclusive os que se repetem na semana. Tocam mesmo com a ponte desligada.
+- Cartão de placar para jogos.
+- Barra de volume e de brilho que você arrasta com o dedo.
 - Rosto maior, interface em português do Brasil e "Jarvis" como palavra de ativação.
 
 A gravação faz backup completo da placa antes e preserva o Wi-Fi e a configuração. Veja o [guia do firmware](firmware/README.md).
@@ -127,13 +134,15 @@ boxia/
 
 O Boxia é um projeto pessoal em evolução, testado numa placa real. O que vale saber antes de adotar:
 
-- **Funciona hoje:** conversa nos dois modos, hora, clima, agenda do Google (leitura), controles da placa, cartões na tela e o firmware Boxia para a Spotpear 1.54".
+- **Funciona hoje:** conversa nos dois modos, hora, clima, agenda do Google (leitura), controles da placa, cartões na tela, memória de curto prazo, pesquisa na internet pelo Claude e o firmware Boxia para a Spotpear 1.54", com alarmes e lembretes.
 - **Limitações conhecidas:**
-  - A busca na internet do Gemini costuma ser recusada na camada grátis. A conversa segue sem ela.
+  - A busca do próprio Gemini é recusada na camada grátis. A pesquisa na internet funciona pelo Claude da sua assinatura (`PESQUISA`), e leva de 10 a 20 segundos.
+  - Na Spotpear 1.54", a voz não interrompe o robô enquanto ele fala: a placa não tem cancelamento de eco. Para interromper, toque na tela.
   - A agenda é só leitura: o robô ainda não cria compromissos.
+  - Alarmes e lembretes dependem do firmware Boxia. O robô ainda não toca música.
   - O firmware Boxia existe para uma placa. As outras usam o firmware oficial, com cartões menores.
   - As falas, inclusive quando o robô lê a agenda, aparecem no log da ponte. Isso ajuda no diagnóstico, mas considere antes de compartilhar logs.
-- **Próximos passos:** palavra de ativação personalizada, criação de compromissos por voz e firmware Boxia para mais placas.
+- **Próximos passos:** tocar música e rádio, criação de compromissos por voz e firmware Boxia para mais placas.
 
 ## Contribuir
 
