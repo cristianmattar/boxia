@@ -54,7 +54,7 @@ Reinicie a ponte (`docker compose up -d` no Docker, ou `.venv/bin/python -m pont
 | `PESQUISA` | `auto` | Quem pesquisa na internet: `auto` (o Gemini, se houver chave própria, com o Claude de reserva), `gemini`, `claude` ou `nao`. |
 | `PESQUISA_GEMINI_API_KEY` | vazio | Chave de um projeto com cobrança ativada, usada só para a busca do Google. |
 | `PESQUISA_MODELO` | vazio | Modelo que pesquisa, quando há um provedor só. O padrão é `gemini-3.5-flash` ou `claude-haiku-5-5`. |
-| `PESQUISA_MAX_DIA` | `50` | Máximo de pesquisas por dia, para o uso caber na cota grátis do Google. |
+| `PESQUISA_MAX_MES` | `1500` | Máximo de pesquisas por mês, por provedor, para o uso caber na cota grátis do Google. |
 | `GEMINI_INATIVIDADE_S` | `10` | Segundos de silêncio, depois da resposta do robô, até ele parar de ouvir (mínimo 3). Para falar de novo, diga a palavra de ativação ou toque na tela. |
 
 ## Ferramentas, tela e rosto
@@ -108,15 +108,15 @@ Há dois provedores. Com os dois configurados, a ponte usa o Gemini e recorre ao
 | Claude | 10 a 20 segundos | Nenhum além da assinatura | `CLAUDE_CODE_OAUTH_TOKEN`, o mesmo do modo Claude |
 | Gemini | Poucos segundos | Centavos por mês em uso doméstico | `PESQUISA_GEMINI_API_KEY`, de um projeto com cobrança ativada |
 
-O Claude roda só com a ferramenta de busca, sem acesso a arquivos ou comandos. A pergunta pesquisada é enviada ao provedor (Anthropic ou Google). A ponte faz no máximo 30 pesquisas por hora e `PESQUISA_MAX_DIA` por dia, e reaproveita a resposta de uma pergunta repetida em seguida.
+O Claude roda só com a ferramenta de busca, sem acesso a arquivos ou comandos. A pergunta pesquisada é enviada ao provedor (Anthropic ou Google). A ponte faz no máximo 30 pesquisas por hora e `PESQUISA_MAX_MES` por mês (a contagem fica gravada e continua depois de um reinício), e reaproveita a resposta de uma pergunta repetida em seguida.
 
 ### Chave do Gemini só para a pesquisa
 
 A busca do Google só funciona em projetos com cobrança ativada. Para a conversa por voz continuar grátis, use **dois projetos**: o da `GEMINI_API_KEY` fica sem cobrança, e um projeto novo, com cobrança, serve só para pesquisar.
 
 1. No [Google AI Studio](https://aistudio.google.com/apikey), clique em **Criar chave de API** e escolha **criar um projeto novo**. Não use o projeto da chave de voz.
-2. Na lista de chaves, no projeto novo, clique em **Configurar faturamento** e vincule uma conta de faturamento.
-3. No [Console do Google Cloud](https://console.cloud.google.com/billing/budgets), crie um **orçamento** só para esse projeto, com alertas por e-mail. O orçamento avisa, mas não bloqueia o gasto: quem limita o uso é o `PESQUISA_MAX_DIA` da ponte.
+2. Na lista de chaves, no projeto novo, clique em **Configurar faturamento** e vincule uma conta de faturamento. Se o Google pedir crédito pré-pago, o valor que você colocar é o teto de gasto: sem crédito, a chave responde com erro 402 e a ponte usa o Claude.
+3. No [Console do Google Cloud](https://console.cloud.google.com/billing/budgets), crie um **orçamento** só para esse projeto, com alertas por e-mail. O orçamento avisa, mas não bloqueia o gasto: quem limita o uso é o `PESQUISA_MAX_MES` da ponte.
 4. No `.env`, preencha `PESQUISA_GEMINI_API_KEY` com a chave nova e reinicie a ponte. A linha de início passa a mostrar "pesquisa pelo Gemini".
 
 O Google oferece uma cota mensal grátis de buscas e cobra por busca feita depois dela, além dos tokens de texto de cada resposta. Uma pergunta pode gerar mais de uma busca. Confira os valores atuais na [página de preços](https://ai.google.dev/gemini-api/docs/pricing) antes de ativar.

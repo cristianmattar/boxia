@@ -10,8 +10,9 @@ Provedores:
 - Gemini: usa a busca do Google com uma chave própria, de um projeto com cobrança ativada. Leva
   poucos segundos.
 
-O que o provedor devolve é tratado como dado. A ponte limita as pesquisas por hora e por dia, para
-não gastar a assinatura nem a cota do Google à toa.
+O que o provedor devolve é tratado como dado. A ponte limita as pesquisas por hora e por mês, para
+não gastar a assinatura nem a cota do Google à toa. A contagem do mês fica num arquivo, para
+continuar valendo depois de um reinício.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ import time
 from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -35,6 +37,8 @@ _CACHE_S = 120  # a mesma pergunta em seguida não gera outra pesquisa
 _MAX_CACHE = 32
 _MAX_QUESTION = 300
 _MAX_ANSWER = 500
+_BLOCK_S = 3600  # provedor sem cota, crédito ou permissão fica de fora por uma hora
+_BLOCKING = (401, 402, 403, 429)
 _TIME = re.compile(r"^\d{1,2}:\d{2}$")
 
 _SYSTEM = (
@@ -142,16 +146,22 @@ def parse_answer(text: str) -> SearchResult:
 
 
 class _Provider:
-    """O que os provedores têm em comum: o pedido, o cache e os limites por hora e por dia."""
+    """O que os provedores têm em comum: o pedido, o cache e os limites por hora e por mês."""
 
     name = ""
 
-    def __init__(self, per_hour: int = 30, per_day: int = 50, runner: Runner | None = None) -> None:
+    def __init__(
+        self, per_hour: int = 30, per_month: int = 1500, usage_file: Path | None = None, runner: Runner | None = None
+    ) -> None:
         self._per_hour = per_hour
-        self._per_day = per_day
+        self._per_month = per_month
+        self._usage_file = usage_file
+        self._month = ""  # contagem em memória, usada quando não há arquivo ou ele não pode ser gravado
+        self._month_count = 0
         self._runner = runner or self._ask
         self._recent: deque[float] = deque()
         self._cache: dict[str, tuple[float, SearchResult]] = {}
+        self._blocked_until = 0.0
 
     async def search(self, question: str, now: str) -> SearchResult:
         question = _clip(question, _MAX_QUESTION)
@@ -161,6 +171,8 @@ class _Provider:
         cached = self._cache.get(key)
         if cached is not None and time.monotonic() - cached[0] < _CACHE_S:
             return cached[1]
+        if time.monotonic() < self._blocked_until:
+            raise SearchError("A pesquisa na internet está indisponível agora. Tente mais tarde.")
         self._check_limit()
         started = time.monotonic()
         try:
@@ -171,9 +183,21 @@ class _Provider:
         except SearchError:
             raise
         except Exception as exc:  # noqa: BLE001 (rede, cota, login: tudo vira um aviso para a pessoa)
-            # Só o tipo do erro vai para o log: a mensagem do provedor pode trazer a pergunta ou a chave.
-            log.warning("A pesquisa pelo %s falhou: %s", self.name, type(exc).__name__)
+            # Só o tipo e o código do erro vão para o log: a mensagem do provedor pode trazer a
+            # pergunta ou a chave.
+            code = getattr(exc, "code", None)
+            if code in _BLOCKING:
+                self._blocked_until = time.monotonic() + _BLOCK_S
+                log.warning(
+                    "A pesquisa pelo %s foi recusada (HTTP %s: sem cota, crédito ou permissão). "
+                    "Ela fica de fora por 1 hora.",
+                    self.name,
+                    code,
+                )
+            else:
+                log.warning("A pesquisa pelo %s falhou: %s", self.name, type(exc).__name__)
             raise SearchError("A pesquisa na internet falhou agora. Peça para tentar de novo.") from None
+        self._count()
         result = parse_answer(text)
         log.info("Pesquisa pelo %s concluída em %.1f s.", self.name, time.monotonic() - started)
         while len(self._cache) >= _MAX_CACHE:
@@ -183,13 +207,47 @@ class _Provider:
 
     def _check_limit(self) -> None:
         now = time.monotonic()
-        while self._recent and now - self._recent[0] > 86400:
+        while self._recent and now - self._recent[0] > 3600:
             self._recent.popleft()
-        if len(self._recent) >= self._per_day:
-            raise SearchError("O limite de pesquisas do dia foi atingido. Tente amanhã.")
-        if sum(1 for moment in self._recent if now - moment <= 3600) >= self._per_hour:
+        if len(self._recent) >= self._per_hour:
             raise SearchError("O limite de pesquisas por hora foi atingido. Tente mais tarde.")
+        month = datetime.now(UTC).strftime("%Y-%m")
+        if self._used(month) >= self._per_month:
+            raise SearchError("O limite de pesquisas do mês foi atingido.")
         self._recent.append(now)
+
+    def _count(self) -> None:
+        """Soma uma pesquisa ao mês. Só as respondidas contam: a recusada pelo provedor não custou nada."""
+        month = datetime.now(UTC).strftime("%Y-%m")
+        self._save(month, self._used(month) + 1)
+
+    def _used(self, month: str) -> int:
+        """Pesquisas já feitas neste mês por este provedor."""
+        if self._usage_file is not None:
+            try:
+                entry = json.loads(self._usage_file.read_text(encoding="utf-8")).get(self.name, {})
+                if entry.get("month") == month:
+                    return max(int(entry.get("count", 0)), self._month_count if self._month == month else 0)
+            except (OSError, ValueError, AttributeError, TypeError):
+                pass  # arquivo ausente ou ilegível: vale a contagem em memória
+        return self._month_count if self._month == month else 0
+
+    def _save(self, month: str, count: int) -> None:
+        self._month, self._month_count = month, count
+        if self._usage_file is None:
+            return
+        try:
+            try:
+                usage = json.loads(self._usage_file.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                usage = {}
+            if not isinstance(usage, dict):
+                usage = {}
+            usage[self.name] = {"month": month, "count": count}
+            self._usage_file.parent.mkdir(parents=True, exist_ok=True)
+            self._usage_file.write_text(json.dumps(usage), encoding="utf-8")
+        except OSError as exc:
+            log.warning("Não foi possível gravar a contagem de pesquisas (%s). Ela segue só em memória.", type(exc).__name__)
 
     async def _ask(self, prompt: str) -> str:
         raise NotImplementedError
@@ -201,9 +259,15 @@ class ClaudeSearch(_Provider):
     name = "Claude"
 
     def __init__(
-        self, model: str, scratch_dir: Path, per_hour: int = 30, per_day: int = 50, runner: Runner | None = None
+        self,
+        model: str,
+        scratch_dir: Path,
+        per_hour: int = 30,
+        per_month: int = 1500,
+        usage_file: Path | None = None,
+        runner: Runner | None = None,
     ) -> None:
-        super().__init__(per_hour, per_day, runner)
+        super().__init__(per_hour, per_month, usage_file, runner)
         self._model = model
         self._scratch_dir = scratch_dir
 
@@ -234,15 +298,21 @@ class GeminiSearch(_Provider):
 
     A busca do Google só existe para chaves de projetos com cobrança ativada. Por isso ela usa uma
     chave separada da conversa por voz, que pode continuar na camada grátis. A cobrança é por busca
-    feita: o limite diário da ponte existe para o uso caber na cota grátis mensal do Google.
+    feita: o limite mensal da ponte existe para o uso caber na cota grátis mensal do Google.
     """
 
     name = "Gemini"
 
     def __init__(
-        self, api_key: str, model: str, per_hour: int = 30, per_day: int = 50, runner: Runner | None = None
+        self,
+        api_key: str,
+        model: str,
+        per_hour: int = 30,
+        per_month: int = 1500,
+        usage_file: Path | None = None,
+        runner: Runner | None = None,
     ) -> None:
-        super().__init__(per_hour, per_day, runner)
+        super().__init__(per_hour, per_month, usage_file, runner)
         self._api_key = api_key
         self._model = model
         self._client: Any = None
@@ -281,7 +351,9 @@ class SearchChain:
         raise error
 
 
-def make_search(provider: str, model: str, gemini_api_key: str, scratch_dir: Path, per_day: int) -> Search | None:
+def make_search(
+    provider: str, model: str, gemini_api_key: str, scratch_dir: Path, per_month: int, usage_file: Path | None = None
+) -> Search | None:
     """Monta a pesquisa escolhida em PESQUISA: "claude", "gemini", "gemini+claude" ou vazio.
 
     `model` (PESQUISA_MODELO) vale quando há um provedor só. Com dois, cada um usa o seu padrão.
@@ -290,9 +362,13 @@ def make_search(provider: str, model: str, gemini_api_key: str, scratch_dir: Pat
     chain: list[Search] = []
     for name in provider.split("+"):
         if name == "gemini":
-            chain.append(GeminiSearch(gemini_api_key, chosen or GEMINI_SEARCH_MODEL, per_day=per_day))
+            chain.append(
+                GeminiSearch(gemini_api_key, chosen or GEMINI_SEARCH_MODEL, per_month=per_month, usage_file=usage_file)
+            )
         elif name == "claude":
-            chain.append(ClaudeSearch(chosen or CLAUDE_SEARCH_MODEL, scratch_dir, per_day=per_day))
+            chain.append(
+                ClaudeSearch(chosen or CLAUDE_SEARCH_MODEL, scratch_dir, per_month=per_month, usage_file=usage_file)
+            )
     if not chain:
         return None
     return chain[0] if len(chain) == 1 else SearchChain(chain)

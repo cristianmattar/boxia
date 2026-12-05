@@ -61,7 +61,7 @@ class Config:
     search: str  # provedores da pesquisa, em ordem: "claude", "gemini", "gemini+claude" ou vazio
     search_model: str  # vazio: o padrão de cada provedor
     search_gemini_api_key: str
-    search_per_day: int
+    search_per_month: int
     gemini_idle_s: int
     max_sessions: int
     memory_min: int
@@ -86,6 +86,11 @@ class Config:
     piper_voice_path: Path
     silence_ms: int
     log_mic_levels: bool
+
+    @property
+    def state_dir(self) -> Path:
+        """Pasta de dados que sobrevivem a reinícios (no Docker, fica no volume da ponte)."""
+        return Path.home() / ".cache" / "boxia"
 
     @property
     def scratch_dir(self) -> Path:
@@ -236,7 +241,7 @@ def load_config() -> Config:
         search=search,
         search_model=env("PESQUISA_MODELO", "").strip(),
         search_gemini_api_key=search_key,
-        search_per_day=max(1, _number(int, "PESQUISA_MAX_DIA", "50")),
+        search_per_month=max(1, _number(int, "PESQUISA_MAX_MES", "1500")),
         gemini_idle_s=_number(int, "GEMINI_INATIVIDADE_S", "10"),
         max_sessions=_number(int, "MAX_SESSOES", "4"),
         memory_min=_number(int, "MEMORIA_MIN", "120"),

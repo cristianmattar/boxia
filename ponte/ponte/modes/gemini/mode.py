@@ -31,7 +31,12 @@ class GeminiMode:
         self._memory = Memory(cfg.memory_min * 60)
         # Pesquisa na internet: uma só para todas as conversas, para o limite por hora valer no total.
         self._search: Search | None = make_search(
-            cfg.search, cfg.search_model, cfg.search_gemini_api_key, cfg.scratch_dir, cfg.search_per_day
+            cfg.search,
+            cfg.search_model,
+            cfg.search_gemini_api_key,
+            cfg.scratch_dir,
+            cfg.search_per_month,
+            cfg.state_dir / "pesquisas.json",
         )
         extras = ", agenda do Google" if self._calendar else ""
         if self._search is not None:

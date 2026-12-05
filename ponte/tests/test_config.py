@@ -319,6 +319,6 @@ def test_pesquisa_automatica_prefere_o_gemini_e_deixa_o_claude_de_reserva(carreg
     assert carregar_config(PESQUISA_GEMINI_API_KEY="chave-de-teste", CLAUDE_CODE_OAUTH_TOKEN="").search == "gemini"
 
 
-def test_limite_diario_de_pesquisas(carregar_config: Carregar) -> None:
-    assert carregar_config().search_per_day == 50
-    assert carregar_config(PESQUISA_MAX_DIA="5").search_per_day == 5
+def test_limite_mensal_de_pesquisas(carregar_config: Carregar) -> None:
+    assert carregar_config().search_per_month == 1500
+    assert carregar_config(PESQUISA_MAX_MES="5").search_per_month == 5

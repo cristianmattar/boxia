@@ -180,19 +180,75 @@ async def test_pesquisa_lenta_demais_vira_erro(monkeypatch: pytest.MonkeyPatch) 
         await ClaudeSearch("modelo", Path("."), runner=lenta).search("Quanto foi?", "hoje")
 
 
-async def test_limite_por_dia() -> None:
+def _contadora(arquivo: Path | None, por_mes: int = 2) -> tuple[ClaudeSearch, list[str]]:
     perguntas: list[str] = []
 
     async def responder(prompt: str) -> str:
         perguntas.append(prompt)
         return _json()
 
-    pesquisa = ClaudeSearch("modelo", Path("."), per_hour=10, per_day=2, runner=responder)
+    return ClaudeSearch("modelo", Path("."), per_month=por_mes, usage_file=arquivo, runner=responder), perguntas
+
+
+async def test_limite_por_mes() -> None:
+    pesquisa, perguntas = _contadora(None)
     await pesquisa.search("um", "hoje")
     await pesquisa.search("dois", "hoje")
-    with pytest.raises(SearchError, match="dia"):
+    with pytest.raises(SearchError, match="mês"):
         await pesquisa.search("três", "hoje")
     assert len(perguntas) == 2
+
+
+async def test_contagem_do_mes_sobrevive_a_um_reinicio(tmp_path: Path) -> None:
+    arquivo = tmp_path / "dados" / "pesquisas.json"
+    antes, _ = _contadora(arquivo)
+    await antes.search("um", "hoje")
+    await antes.search("dois", "hoje")
+    depois, perguntas = _contadora(arquivo)  # a ponte reiniciou: a contagem vem do arquivo
+    with pytest.raises(SearchError, match="mês"):
+        await depois.search("três", "hoje")
+    assert perguntas == []
+    assert json.loads(arquivo.read_text())["Claude"]["count"] == 2
+
+
+async def test_mes_novo_zera_a_contagem(tmp_path: Path) -> None:
+    arquivo = tmp_path / "pesquisas.json"
+    arquivo.write_text(json.dumps({"Claude": {"month": "2020-01", "count": 999}}))
+    pesquisa, perguntas = _contadora(arquivo)
+    await pesquisa.search("um", "hoje")
+    assert len(perguntas) == 1
+    assert json.loads(arquivo.read_text())["Claude"]["count"] == 1
+
+
+async def test_cada_provedor_tem_a_propria_contagem(tmp_path: Path) -> None:
+    arquivo = tmp_path / "pesquisas.json"
+    claude, _ = _contadora(arquivo)
+    await claude.search("um", "hoje")
+
+    async def responder(_: str) -> str:
+        return _json()
+
+    await GeminiSearch("chave", "modelo", usage_file=arquivo, runner=responder).search("um", "hoje")
+    assert {nome: dados["count"] for nome, dados in json.loads(arquivo.read_text()).items()} == {"Claude": 1, "Gemini": 1}
+
+
+async def test_pesquisa_recusada_nao_conta_no_mes(tmp_path: Path) -> None:
+    arquivo = tmp_path / "pesquisas.json"
+
+    async def recusar(_: str) -> str:
+        raise RuntimeError("sem crédito")
+
+    with pytest.raises(SearchError):
+        await GeminiSearch("chave", "modelo", usage_file=arquivo, runner=recusar).search("um", "hoje")
+    assert not arquivo.exists()
+
+
+async def test_arquivo_ilegivel_nao_impede_a_pesquisa(tmp_path: Path) -> None:
+    arquivo = tmp_path / "pesquisas.json"
+    arquivo.write_text("isto não é json")
+    pesquisa, perguntas = _contadora(arquivo)
+    await pesquisa.search("um", "hoje")
+    assert len(perguntas) == 1
 
 
 async def test_falha_do_provedor_vira_erro_sem_vazar_a_mensagem(caplog: pytest.LogCaptureFixture) -> None:
@@ -202,6 +258,24 @@ async def test_falha_do_provedor_vira_erro_sem_vazar_a_mensagem(caplog: pytest.L
     with pytest.raises(SearchError, match="falhou"):
         await GeminiSearch("chave-secreta", "modelo", runner=quebrar).search("Quanto foi?", "hoje")
     assert "chave-secreta" not in caplog.text
+
+
+async def test_provedor_recusado_fica_de_fora_sem_ser_chamado_de_novo() -> None:
+    chamadas = 0
+
+    class SemCredito(Exception):
+        code = 402
+
+    async def recusar(_: str) -> str:
+        nonlocal chamadas
+        chamadas += 1
+        raise SemCredito("Your prepayment credits are depleted.")
+
+    pesquisa = GeminiSearch("chave", "modelo", runner=recusar)
+    for pergunta in ("um", "dois", "três"):
+        with pytest.raises(SearchError):
+            await pesquisa.search(pergunta, "hoje")
+    assert chamadas == 1
 
 
 async def test_gemini_usa_o_mesmo_formato_de_resposta() -> None:
@@ -237,10 +311,10 @@ async def test_todos_falhando_devolve_o_ultimo_erro() -> None:
 
 
 def test_montagem_dos_provedores() -> None:
-    assert make_search("", "", "", Path("."), 50) is None
-    assert isinstance(make_search("claude", "", "", Path("."), 50), ClaudeSearch)
-    assert isinstance(make_search("gemini", "", "chave", Path("."), 50), GeminiSearch)
-    cadeia = make_search("gemini+claude", "", "chave", Path("."), 50)
+    assert make_search("", "", "", Path("."), 1500) is None
+    assert isinstance(make_search("claude", "", "", Path("."), 1500), ClaudeSearch)
+    assert isinstance(make_search("gemini", "", "chave", Path("."), 1500), GeminiSearch)
+    cadeia = make_search("gemini+claude", "", "chave", Path("."), 1500)
     assert isinstance(cadeia, SearchChain) and cadeia.name == "Gemini ou Claude"
 
 
