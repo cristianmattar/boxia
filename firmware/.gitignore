@@ -1,0 +1,6 @@
+/xiaozhi-esp32/
+/dist/
+/backups/
+.env
+build.log
+build-base.log
