@@ -13,6 +13,17 @@ services:
       # Modelos do Whisper baixados na primeira partida. Ficam no volume para não baixar de novo.
       - modelos:/home/ponte/.cache
     restart: unless-stopped
+    # Menos privilégios dentro do container e log com tamanho limitado, para não encher o disco.
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 256
+    logging: &log
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
 volumes:
   modelos:

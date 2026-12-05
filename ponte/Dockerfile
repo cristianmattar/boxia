@@ -4,8 +4,9 @@ FROM python:3.12-slim
 
 # libopus0: codec de áudio da placa. ca-certificates: HTTPS do Claude e do download dos modelos.
 # tzdata: fuso horário, para o log e para o robô saberem a hora local.
+# fonts-dejavu-core: fonte dos cartões mostrados na tela da placa.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends libopus0 ca-certificates tzdata \
+    && apt-get install -y --no-install-recommends libopus0 ca-certificates tzdata fonts-dejavu-core \
     && rm -rf /var/lib/apt/lists/*
 
 RUN useradd --create-home --uid 1000 ponte

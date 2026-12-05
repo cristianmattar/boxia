@@ -18,6 +18,7 @@ from typing import Any
 from aiohttp import WSMsgType, web
 
 from ...audio import FRAME_MS, OUT_RATE, LevelMeter, OpusDecoder, OpusEncoder, UtteranceDetector
+from ...assistant.emotions import emotion_for
 from ...config import ROOT
 from ...voices import TextToSpeech
 from .llm import Responder
@@ -163,7 +164,7 @@ class Session:
                 sentence, packets = item
                 if first:
                     log.info("[%s] primeira frase em %.2f s", self._device, time.monotonic() - t0)
-                    await self._send({"type": "llm", "emotion": "neutral"})
+                    await self._send({"type": "llm", "emotion": emotion_for(text) or "neutral"})
                     await self._send({"type": "tts", "state": "start"})
                     tts_started = True
                     first = False

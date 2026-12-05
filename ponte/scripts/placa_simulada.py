@@ -66,7 +66,7 @@ def question_audio(text: str | None, wav_path: Path | None) -> np.ndarray:
     return resampled
 
 
-async def run(ota_url: str, mac: str, audio: np.ndarray, out: Path) -> int:
+async def run(ota_url: str, mac: str, audio: np.ndarray, out: Path, boxia: bool = False) -> int:
     headers = dict(HEADERS, **{"Device-Id": mac})
     async with aiohttp.ClientSession() as http:
         async with http.post(ota_url, headers=headers, json={"application": {"version": "2.6.0"}}) as r:
@@ -102,6 +102,8 @@ async def run(ota_url: str, mac: str, audio: np.ndarray, out: Path) -> int:
         async with http.ws_connect(ws_url, headers=headers) as ws:
             await ws.send_str(json.dumps({
                 "type": "hello", "version": 1, "transport": "websocket",
+                # Com --boxia, a placa simulada se anuncia como firmware Boxia (cartões nativos).
+                **({"features": {"boxia_ui": True}} if boxia else {}),
                 "audio_params": {"format": "opus", "sample_rate": 16000, "channels": 1, "frame_duration": 60},
             }))
             hello = json.loads((await ws.receive(timeout=10)).data)
@@ -152,10 +154,11 @@ def main() -> None:
     local_ota = f"http://127.0.0.1:{os.environ.get('PORT', '8000')}/xiaozhi/ota/" + (f"{secret}/" if secret else "")
     p.add_argument("--ota", default=local_ota, help="URL de OTA mostrada pela ponte (padrão: a ponte local)")
     p.add_argument("--mac", default=HEADERS["Device-Id"], help="MAC que a placa simulada informa")
+    p.add_argument("--boxia", action="store_true", help="anuncia o firmware Boxia, para ver os cartões nativos")
     p.add_argument("--saida", type=Path, default=Path("resposta.wav"))
     a = p.parse_args()
     audio = question_audio(a.texto, a.wav)
-    sys.exit(asyncio.run(run(a.ota, a.mac, audio, a.saida)))
+    sys.exit(asyncio.run(run(a.ota, a.mac, audio, a.saida, a.boxia)))
 
 
 if __name__ == "__main__":

@@ -1,7 +1,9 @@
 """Assistente de configuração da ponte: cria ou atualiza o arquivo .env com perguntas simples.
 
 Uso (não precisa instalar nada antes):
-    python3 scripts/configurar.py
+    python3 scripts/configurar.py            configuração completa
+    python3 scripts/configurar.py agenda     adiciona uma agenda do Google (repita para cada uma)
+    python3 scripts/configurar.py agenda --limpar   remove todas as agendas
 
 - Mantém os valores que já existem no .env e pergunta só o necessário.
 - Chaves e tokens são digitados sem aparecer na tela.
@@ -11,11 +13,13 @@ Uso (não precisa instalar nada antes):
 from __future__ import annotations
 
 import getpass
+import os
 import re
 import secrets
 import socket
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parent.parent
 ENV = ROOT / ".env"
@@ -55,8 +59,11 @@ def write_env(values: dict[str, str]) -> None:
     extras = [f"{k}={v}" for k, v in values.items() if k not in written]
     if extras:
         out += ["", "# Outras configurações"] + extras
-    ENV.write_text("\n".join(out) + "\n")
-    ENV.chmod(0o600)  # o arquivo tem chaves: só o seu usuário lê
+    # O arquivo tem chaves: já nasce legível só para o seu usuário.
+    descriptor = os.open(ENV, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as file:
+        file.write("\n".join(out) + "\n")
+    ENV.chmod(0o600)
 
 
 def ask(question: str, default: str = "") -> str:
@@ -80,7 +87,41 @@ def lan_ip() -> str:
             return "127.0.0.1"
 
 
+def add_calendar() -> None:
+    """Adiciona o endereço iCal de mais uma agenda, sem mexer no resto do .env."""
+    if not ENV.exists():
+        sys.exit("Ainda não existe .env. Rode primeiro: python3 scripts/configurar.py")
+    values = read_env(ENV)
+    urls = [u for u in values.get("AGENDA_ICS", "").split(",") if u.strip()]
+    if "--limpar" in sys.argv:
+        values["AGENDA_ICS"] = ""
+        write_env(values)
+        print("Todas as agendas foram removidas. Reinicie a ponte para aplicar.")
+        return
+    print(f"\nAgendas configuradas: {len(urls)}.")
+    print('No Google Agenda pelo computador: Configurações > a agenda > "Endereço secreto no formato iCal" > copiar.')
+    url = getpass.getpass("Cole o endereço iCal (não aparece na tela): ").strip()
+    if not url.startswith("https://") or not urlsplit(url).path.endswith(".ics"):
+        sys.exit("Isso não parece um endereço iCal (deve começar com https:// e terminar em .ics). Nada foi alterado.")
+    if "/public/" in url:
+        sys.exit(
+            "Esse é o endereço público, que só funciona em agendas públicas. Copie o campo de baixo, "
+            '"Endereço secreto no formato iCal" (aparece como pontinhos; use o ícone de copiar ao lado do olho). '
+            "Nada foi alterado."
+        )
+    if url in urls:
+        print("Essa agenda já estava configurada. Nada foi alterado.")
+        return
+    urls.append(url)
+    values["AGENDA_ICS"] = ",".join(urls)
+    write_env(values)
+    print(f"Agenda adicionada. Total de agendas: {len(urls)}. Reinicie a ponte para aplicar: docker compose up -d")
+
+
 def main() -> None:
+    if len(sys.argv) > 1 and sys.argv[1] == "agenda":
+        add_calendar()
+        return
     print("\nConfiguração da ponte do robô\n")
     if not EXAMPLE.exists():
         sys.exit("Rode este script de dentro da pasta ponte do projeto.")
@@ -96,6 +137,11 @@ def main() -> None:
         print("\nCrie a chave em https://aistudio.google.com/apikey, num projeto sem faturamento (camada grátis).")
         values["GEMINI_API_KEY"] = ask_secret("Chave do Gemini", values.get("GEMINI_API_KEY", ""))
         values["GEMINI_VOICE"] = ask("Voz (Kore, Aoede, Leda, Zephyr, Puck, Charon, Fenrir, Orus)", values.get("GEMINI_VOICE", "Kore"))
+        print("\nAgenda do Google (opcional, só leitura): no Google Agenda, Configurações > sua agenda >")
+        print('"Endereço secreto no formato iCal". Deixe em branco para não usar.')
+        agenda = ask_secret("Endereço iCal da agenda", values.get("AGENDA_ICS", ""))
+        if agenda:
+            values["AGENDA_ICS"] = agenda
     elif values["LLM"] == "claude":
         print("\nNo Docker ou numa VPS, gere um token da assinatura no seu PC com: claude setup-token")
         print("Rodando direto neste PC com o Claude Code logado, deixe em branco.")

@@ -17,6 +17,7 @@ import logging
 import re
 import time
 import uuid
+from collections.abc import Coroutine
 from typing import Any
 
 import numpy as np
@@ -24,10 +25,15 @@ from aiohttp import WSMsgType, web
 from google import genai
 from google.genai import types
 
+from ...assistant.calendar import Calendar
+from ...assistant.emotions import emotion_for
 from ...assistant.persona import build_prompt
-from ...assistant.tools import DECLARATIONS, END_CONVERSATION, Tools
+from ...assistant import cards
+from ...assistant.tools import END_CONVERSATION, Render, Tools
 from ...audio import FRAME_MS, IN_RATE, OUT_FRAME_SAMPLES, OUT_RATE, OpusDecoder, OpusEncoder
 from ...config import Config
+from ...device import PREVIEW_IMAGE, DeviceTools
+from ...images import IMAGE_PATH, IMAGES
 from ...voices import TextToSpeech
 
 log = logging.getLogger(__name__)
@@ -47,6 +53,8 @@ _FAREWELL = re.compile(
 # Quando o Google recusa a busca por cota, as próximas conversas ficam sem busca por este tempo,
 # para não atrasar cada conexão com uma tentativa que vai falhar.
 _SEARCH_RETRY_S = 3600
+# Tempo do cartão nativo na tela. Pausa enquanto o dedo está na tela (agenda rolando).
+_NATIVE_CARD_MS = 14000
 _search_blocked_until = 0.0
 
 # Gênero das vozes pré-definidas mais usadas. Voz fora da lista: sem instrução de gênero.
@@ -61,11 +69,12 @@ VOICE_FEMININE = {
     "Orus": False,
 }
 
-def live_config(cfg: Config, resume_handle: str | None, search: bool | None = None) -> types.LiveConnectConfig:
+def live_config(
+    cfg: Config, resume_handle: str | None, assistant_tools: Tools, search: bool | None = None
+) -> types.LiveConnectConfig:
     use_search = cfg.gemini_search if search is None else search
-    tools: list[Any] = [
-        types.Tool(function_declarations=[types.FunctionDeclaration.model_validate(d) for d in DECLARATIONS])
-    ]
+    declarations = [types.FunctionDeclaration.model_validate(d) for d in assistant_tools.declarations()]
+    tools: list[Any] = [types.Tool(function_declarations=declarations)]
     if use_search:
         tools.append(types.Tool(google_search=types.GoogleSearch()))
     return types.LiveConnectConfig(
@@ -77,6 +86,9 @@ def live_config(cfg: Config, resume_handle: str | None, search: bool | None = No
             text_to_speech=False,
             tools=True,
             search=use_search,
+            device_tools=assistant_tools.has_device_tools,
+            screen=assistant_tools.has_screen,
+            calendar=assistant_tools.has_calendar,
         ),
         speech_config=types.SpeechConfig(
             voice_config=types.VoiceConfig(
@@ -93,6 +105,23 @@ def live_config(cfg: Config, resume_handle: str | None, search: bool | None = No
     )
 
 
+def _summary(name: str, result: dict[str, Any]) -> str:
+    """Resumo do resultado para o log. A agenda é privada: só a contagem, nunca os títulos."""
+    if "erro" in result:
+        return f"erro: {result['erro']}"
+    if name == "agenda":
+        events = result.get("compromissos", [])
+        count = len(events)
+        with_people = sum(1 for e in events if e.get("participantes"))
+        plural = "compromisso" if count == 1 else "compromissos"
+        return f"{result.get('periodo')}: {count} {plural}, {with_people} com participantes"
+    if name == "previsao_do_tempo":
+        now = result.get("agora", {})
+        return f"{result.get('cidade', '')}: {now.get('temperatura_c')}°, {now.get('tempo')}"
+    text = str(result)
+    return text if len(text) <= 160 else text[:157] + "..."
+
+
 class GeminiSession:
     """Uma conversa com a placa, respondida pelo Gemini Live."""
 
@@ -104,6 +133,7 @@ class GeminiSession:
         tts: TextToSpeech,
         device: str,
         client_ip: str = "",
+        calendar: Calendar | None = None,
     ) -> None:
         self._ws = ws
         self._cfg = cfg
@@ -111,7 +141,13 @@ class GeminiSession:
         self._tts = tts
         self._device = device
         self._session_id = str(uuid.uuid4())
-        self._tools = Tools(cfg.timezone, cfg.default_city, client_ip)
+        self._client_ip = client_ip
+        self._calendar = calendar
+        self._board: DeviceTools | None = None  # ferramentas da placa (MCP), se ela anunciar
+        self._background: set[asyncio.Task[None]] = set()
+        self._native_cards = False
+        self._tool_pending = False  # ferramenta chamada, resposta falada ainda por vir
+        self._tools = Tools(cfg.timezone, cfg.default_city, client_ip, calendar=calendar)
         self._decoder = OpusDecoder()
         self._encoder = OpusEncoder()
 
@@ -151,8 +187,10 @@ class GeminiSession:
                 elif msg.type == WSMsgType.ERROR:
                     log.warning("[%s] erro no WebSocket: %s", self._device, self._ws.exception())
         finally:
-            for task in (watchdog, self._player):
+            for task in (watchdog, self._player, *self._background):
                 task.cancel()
+            if self._board is not None:
+                self._board.close()
             await self._disconnect()
             log.info("[%s] desconectado", self._device)
 
@@ -169,6 +207,15 @@ class GeminiSession:
                     "audio_params": {"format": "opus", "sample_rate": OUT_RATE, "channels": 1, "frame_duration": FRAME_MS},
                 }
             )
+            features = msg.get("features") or {}
+            # Firmware Boxia: a placa desenha os cartões em tela cheia, com toque e rolagem.
+            self._native_cards = bool(features.get("boxia_ui"))
+            if features.get("mcp") and self._board is None:
+                self._board = DeviceTools(self._send, self._device)
+                self._spawn(self._board.start())
+        elif kind == "mcp":
+            if self._board is not None and isinstance(msg.get("payload"), dict):
+                self._board.on_message(msg["payload"])
         elif kind == "listen":
             state = msg.get("state")
             if state == "start":
@@ -210,6 +257,20 @@ class GeminiSession:
         async with self._connect_lock:
             if self._live is not None:
                 return self._live
+            board = self._board
+            if board is not None:
+                await board.ready()
+            # Só promete cartões a quem pode mostrá-los: firmware Boxia, tela colorida com imagem,
+            # ou placa cuja lista ainda não chegou (nesse caso a tela é conferida na hora de mostrar).
+            can_show = self._native_cards or (board is not None and (not board.known or board.can_show_images))
+            self._tools = Tools(
+                self._cfg.timezone,
+                self._cfg.default_city,
+                self._client_ip,
+                board,
+                self._calendar,
+                self._show_card if can_show else None,
+            )
             stack = contextlib.AsyncExitStack()
             try:
                 live = await self._open(stack)
@@ -234,7 +295,7 @@ class GeminiSession:
     async def _open(self, stack: contextlib.AsyncExitStack) -> Any:
         """Abre a sessão. Se a busca do Google for recusada por cota, tenta de novo sem ela."""
         def connect(search: bool) -> Any:
-            config = live_config(self._cfg, self._resume_handle, search=search)
+            config = live_config(self._cfg, self._resume_handle, self._tools, search=search)
             return self._client.aio.live.connect(model=self._cfg.gemini_model, config=config)
 
         try:
@@ -304,13 +365,21 @@ class GeminiSession:
             if self._dropping:
                 self._dropping = False
                 self._reset_turn()
-            elif not self._speaking and self._end_after_turn:
-                await self._end_conversation()  # despedida sem áudio: encerra direto
+            elif not self._speaking:
+                # Turno sem fala: em geral o que precedeu uma chamada de ferramenta. A resposta
+                # falada vem num turno seguinte; marcar o fim agora cortaria essa resposta.
+                if self._end_after_turn:
+                    await self._end_conversation()
+                elif not self._tool_pending:
+                    # O modelo ficou em silêncio (ruído, fala de fundo): o texto não vale para depois.
+                    self._user_text = ""
             else:
                 self._turn_done = True
                 self._audio_ready.set()
 
     async def _on_tool_call(self, calls: list[types.FunctionCall]) -> None:
+        await self._send({"type": "llm", "emotion": "thinking"})
+        self._tool_pending = True
         responses = []
         for call in calls:
             name = call.name or ""
@@ -320,7 +389,7 @@ class GeminiSession:
                 responses.append(types.FunctionResponse(id=call.id, name=name, response={"ok": True}))
                 continue
             result = await self._tools.call(name, dict(call.args or {}))
-            log.info("[%s] ferramenta %s(%s) -> %s", self._device, name, call.args or "", result)
+            log.info("[%s] ferramenta %s(%s) -> %s", self._device, name, call.args or "", _summary(name, result))
             responses.append(types.FunctionResponse(id=call.id, name=name, response=result))
         self._last_activity = time.monotonic()
         live = self._live
@@ -330,6 +399,8 @@ class GeminiSession:
     async def _on_model_audio(self, pcm: bytes) -> None:
         if not self._speaking:
             self._speaking = True
+            self._tool_pending = False
+            self._turn_done = False
             self._listening = False
             user = self._user_text.strip()
             log.info("[%s] você: %r", self._device, user)
@@ -338,7 +409,7 @@ class GeminiSession:
                 log.info("[%s] despedida reconhecida na fala: a conversa será encerrada após a resposta.", self._device)
             if user:
                 await self._send({"type": "stt", "text": user})
-            await self._send({"type": "llm", "emotion": "neutral"})
+            await self._send({"type": "llm", "emotion": emotion_for(user) or "neutral"})
             await self._send({"type": "tts", "state": "start"})
         self._buf += pcm
         self._last_activity = time.monotonic()
@@ -438,6 +509,39 @@ class GeminiSession:
             await self._ws.send_bytes(packet)
         await asyncio.sleep(max(0.0, start + len(packets) * _FRAME_S - time.monotonic()))
         await self._send({"type": "tts", "state": "stop"})
+
+    async def _show_card(self, native: dict[str, Any], render: Render) -> None:
+        """Mostra o cartão: nativo no firmware Boxia, ou como imagem no firmware oficial."""
+        if self._native_cards:
+            await self._send({"type": "boxia", **native, "duration_ms": _NATIVE_CARD_MS})
+            return
+        if self._board is None:
+            return
+        board = self._board
+        # Na primeira conversa a lista da placa pode ainda estar chegando.
+        await board.ready(timeout=6.0)
+        if not board.can_show_images:
+            return
+        width = cards.card_width(int(board.screen.get("width") or 240))
+        png = await asyncio.to_thread(render, width, board.theme)
+        url = f"{self._cfg.public_url}{IMAGE_PATH}{IMAGES.put(png)}.png"
+        await board.call(PREVIEW_IMAGE, {"url": url})
+
+        async def keep_visible() -> None:
+            # O firmware esconde a imagem em 5 s. Enquanto o robô fala sobre ela, mostra de novo.
+            for _ in range(5):
+                await asyncio.sleep(4.5)
+                if not self._speaking or self._ws.closed:
+                    return
+                await board.call(PREVIEW_IMAGE, {"url": url})
+
+        self._spawn(keep_visible())
+
+    def _spawn(self, coro: Coroutine[Any, Any, None]) -> None:
+        """Tarefa em segundo plano com referência guardada, cancelada quando a conversa termina."""
+        task = asyncio.create_task(coro)
+        self._background.add(task)
+        task.add_done_callback(self._background.discard)
 
     async def _send(self, payload: dict[str, Any]) -> None:
         if self._ws.closed:

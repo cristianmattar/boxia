@@ -50,6 +50,41 @@ Reinicie a ponte (`docker compose up -d` no Docker, ou `.venv/bin/python -m pont
 | `GEMINI_BUSCA` | `1` | Permite pesquisar no Google. `0` desliga. |
 | `GEMINI_INATIVIDADE_S` | `120` | Segundos sem conversa até a ponte encerrar a sessão, para não enviar silêncio ao Google à toa. |
 
+## Ferramentas, tela e rosto
+
+O Gemini usa ferramentas durante a conversa. As da placa só aparecem se ela as oferecer, então a mesma ponte serve para a Spotpear com tela colorida e para a placa da protoboard com OLED.
+
+| Você diz, por exemplo | O que acontece |
+|---|---|
+| "Que horas são?" | Responde e mostra um **relógio** na tela |
+| "Vai chover amanhã?" | Consulta o Open-Meteo, responde e mostra o **cartão do clima** |
+| "O que eu tenho hoje?" | Lê a agenda do Google e mostra os **compromissos** (precisa de `AGENDA_ICS`) |
+| "Quem vai estar na reunião das 11h?" | Diz os **participantes** do compromisso, sem contar você e quem recusou o convite |
+| "Aumenta o volume", "diminui o brilho" | Ajusta a placa pelas ferramentas dela |
+| "Põe o tema claro" | Troca o tema da tela |
+| "Você é muito fofa!" | O rosto fica **apaixonado** e a resposta é carinhosa |
+| "Kkkk", "que engraçado" | O rosto **ri** |
+| "Tchau!" | Despede-se e encerra a conversa |
+
+Como funciona por dentro:
+- **Cartões:** a ponte desenha o PNG no tamanho da tela e a placa o baixa por um endereço aleatório que expira em 5 minutos. Placas sem tela colorida não recebem cartões.
+- **Rosto:** a emoção vem do que você disse, detectada na própria ponte, sem custo e antes da resposta começar. A placa não envia toques na tela ao servidor, então o carinho é pela voz.
+- **Agenda:** usa o endereço secreto no formato iCal do Google Agenda, só leitura, atualizado a cada 5 minutos. Para criar eventos seria preciso OAuth, ainda não implementado.
+
+### Configurar a agenda
+
+1. No Google Agenda pelo computador, abra **Configurações**, clique na agenda desejada, vá em **Integrar agenda** e copie o **Endereço secreto no formato iCal**. Em contas de empresa, o administrador pode ter desativado essa opção.
+2. Na pasta `ponte`, rode o comando abaixo e cole o endereço. Ele não aparece na tela:
+
+```bash
+python3 scripts/configurar.py agenda
+```
+
+3. Repita os passos 1 e 2 para cada agenda que quiser incluir (Pessoal, Família, trabalho...). O robô junta todas.
+4. Reinicie a ponte com `docker compose up -d`. O log mostra `agenda do Google` na linha do modo.
+
+O endereço secreto dá acesso de leitura à agenda sem login: trate como senha. Se vazar, use **Redefinir** no Google Agenda e adicione o novo. Para remover todas: `python3 scripts/configurar.py agenda --limpar`.
+
 ## Como funciona
 
 - A busca na internet pode ser recusada por cota na camada grátis, mesmo com pouco uso. Quando isso acontece, a ponte segue a conversa sem busca, avisa no log e tenta de novo depois de 1 hora.

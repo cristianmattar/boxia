@@ -5,11 +5,13 @@ from __future__ import annotations
 import hashlib
 import hmac
 import os
+import re
 import socket
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, cast
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from dotenv import load_dotenv
 
@@ -31,11 +33,20 @@ def _detect_lan_ip() -> str:
     return ip
 
 
+_MAC = re.compile(r"^[0-9a-f]{2}(?:[:.\-]?[0-9a-f]{2}){5}$")
+
+
+def is_mac(value: str) -> bool:
+    """Verdadeiro para um endereço MAC bem formado (com dois-pontos, hífens, pontos ou sem separador)."""
+    return bool(_MAC.match(value.strip().lower()))
+
+
 def normalize_mac(value: str) -> str:
-    """Endereço MAC em minúsculas, separado por dois-pontos."""
-    digits = "".join(ch for ch in value.lower() if ch in "0123456789abcdef")
-    if len(digits) != 12:
-        return value.strip().lower()
+    """Endereço MAC em minúsculas, separado por dois-pontos. Texto que não é MAC volta só em minúsculas."""
+    text = value.strip().lower()
+    if not is_mac(text):
+        return text
+    digits = re.sub(r"[^0-9a-f]", "", text)
     return ":".join(digits[i : i + 2] for i in range(0, 12, 2))
 
 
@@ -48,9 +59,12 @@ class Config:
     gemini_voice: str
     gemini_search: bool
     gemini_idle_s: int
+    max_sessions: int
+    max_session_s: int
     timezone: str
     default_city: str
     robot_name: str
+    agenda_urls: tuple[str, ...]
     claude_effort: Effort
     public_url: str
     port: int
@@ -109,8 +123,21 @@ class Config:
     def token_valid(self, device_id: str, authorization: str) -> bool:
         if not self.secret:
             return True
+        if not is_mac(device_id):
+            return False  # com segredo, só placas identificadas por um MAC bem formado
         token = authorization.removeprefix("Bearer ").strip()
-        return hmac.compare_digest(token, self.device_token(device_id))
+        # Em bytes: compare_digest recusa texto não ASCII com exceção, o que viraria erro 500.
+        expected = self.device_token(device_id).encode()
+        return hmac.compare_digest(token.encode("utf-8", "surrogateescape"), expected)
+
+
+def _number[T: (int, float)](kind: type[T], name: str, default: str) -> T:
+    """Lê um número do ambiente. Valor inválido encerra com uma mensagem, não com um traceback."""
+    raw = os.environ.get(name, default).strip() or default
+    try:
+        return kind(raw)
+    except ValueError:
+        raise SystemExit(f"{name} inválido: {raw!r}. Informe um número, por exemplo {default}.") from None
 
 
 def _public_url(env_url: str, env_host: str, port: int) -> str:
@@ -146,11 +173,11 @@ def load_config() -> Config:
     tts_engine = env("TTS", "piper").strip().lower()
     if tts_engine not in ("kokoro", "piper"):
         raise SystemExit(f"TTS inválido: {tts_engine!r}. Use 'kokoro' ou 'piper'.")
-    port = int(env("PORT", "8000"))
+    port = _number(int, "PORT", "8000")
     public_url = _public_url(env("PUBLIC_URL", ""), env("PUBLIC_HOST", "").strip(), port)
 
     secret = env("PONTE_SEGREDO", "").strip()
-    if secret and (len(secret) < _MIN_SECRET_CHARS or not secret.replace("-", "").replace("_", "").isalnum()):
+    if secret and (len(secret) < _MIN_SECRET_CHARS or not re.fullmatch(r"[A-Za-z0-9_-]+", secret)):
         raise SystemExit(
             f"PONTE_SEGREDO precisa ter pelo menos {_MIN_SECRET_CHARS} caracteres, só com letras, números, "
             "hífen e sublinhado. Gere um com: python3 -c \"import secrets; print(secrets.token_urlsafe(32))\""
@@ -161,6 +188,13 @@ def load_config() -> Config:
             "Sem segredo, qualquer pessoa poderia usar a ponte e consumir o limite da sua assinatura. "
             "Defina PONTE_SEGREDO no .env antes de iniciar."
         )
+    timezone = env("FUSO_HORARIO", "America/Sao_Paulo").strip()
+    try:
+        ZoneInfo(timezone)
+    except (ZoneInfoNotFoundError, ValueError):
+        raise SystemExit(
+            f"FUSO_HORARIO inválido: {timezone!r}. Use um nome como America/Sao_Paulo ou America/Manaus."
+        ) from None
     devices = frozenset(
         normalize_mac(item) for item in env("PLACAS_PERMITIDAS", "").replace(";", ",").split(",") if item.strip()
     )
@@ -172,10 +206,13 @@ def load_config() -> Config:
         gemini_model=env("GEMINI_MODEL", "gemini-3.8-live").strip(),
         gemini_voice=env("GEMINI_VOICE", "Kore").strip(),
         gemini_search=env("GEMINI_BUSCA", "1").strip() in ("1", "true", "sim"),
-        gemini_idle_s=int(env("GEMINI_INATIVIDADE_S", "120")),
-        timezone=env("FUSO_HORARIO", "America/Sao_Paulo").strip(),
+        gemini_idle_s=_number(int, "GEMINI_INATIVIDADE_S", "120"),
+        max_sessions=_number(int, "MAX_SESSOES", "4"),
+        max_session_s=_number(int, "MAX_SESSAO_S", "1800"),
+        timezone=timezone,
         default_city=env("CIDADE_PADRAO", "").strip(),
         robot_name=env("ROBO_NOME", "").strip(),
+        agenda_urls=tuple(u.strip() for u in env("AGENDA_ICS", "").replace(" ", ",").split(",") if u.strip()),
         claude_effort=cast(Effort, effort),
         public_url=public_url,
         port=port,
@@ -186,8 +223,8 @@ def load_config() -> Config:
         whisper_language=env("WHISPER_LANGUAGE", "pt").strip(),
         tts_engine=tts_engine,
         kokoro_voice=env("KOKORO_VOICE", "pf_dora").strip(),
-        kokoro_speed=float(env("KOKORO_SPEED", "1.0")),
+        kokoro_speed=_number(float, "KOKORO_SPEED", "1.0"),
         piper_voice_path=ROOT / "vozes" / f"{voice}.onnx",
-        silence_ms=int(env("SILENCE_MS", "700")),
+        silence_ms=_number(int, "SILENCE_MS", "700"),
         log_mic_levels=env("MIC_LEVELS", "0").strip() in ("1", "true", "sim"),
     )

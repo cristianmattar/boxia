@@ -32,9 +32,14 @@ ponte/
 ├── config.py          Variáveis do .env, validação e regras de acesso (segredo, token, MACs)
 ├── server.py          HTTP: OTA, WebSocket e autenticação. Não sabe qual modo está ativo
 ├── audio.py           Opus da placa, detecção de fim de fala e medidor do microfone
+├── device.py          Cliente MCP da placa: lista e chama as ferramentas dela (volume, tela...)
+├── images.py          Cartões temporários que a placa baixa para mostrar na tela
 ├── assistant/
 │   ├── persona.py     Instruções do assistente, as mesmas em todos os modos
-│   └── tools.py       Ferramentas: data e hora, clima (Open-Meteo), cidade pelo IP
+│   ├── tools.py       Ferramentas do modelo: hora, clima, agenda e controles da placa
+│   ├── cards.py       Desenho dos cartões de relógio, clima e agenda
+│   ├── emotions.py    Rosto do robô conforme o que a pessoa disse
+│   └── calendar.py    Agenda do Google pelo endereço iCal (só leitura)
 ├── modes/             Um modo por pasta, todos com a mesma interface (Mode.handle)
 │   ├── claude/        Whisper → Claude → voz local, frase a frase
 │   └── gemini/        Gemini Live: áudio direto, ferramentas e despedida
@@ -62,3 +67,9 @@ ponte/
 ```bash
 .venv/bin/mypy ponte scripts
 ```
+
+```bash
+.venv/bin/python -m pytest -q
+```
+
+Os testes rodam sem rede e sem ler o seu `.env`.
