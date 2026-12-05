@@ -1,0 +1,40 @@
+[project]
+name = "ponte"
+version = "0.4.0"
+description = "Boxia: servidor próprio para o firmware XiaoZhi, com conversa em português pelo Gemini Live ou pelo Claude."
+requires-python = ">=3.11"
+dependencies = [
+    "aiohttp>=3.9",
+    "claude-agent-sdk>=0.2",
+    "faster-whisper>=1.1",
+    "piper-tts>=1.3",
+    "google-genai>=1.30",
+    "tzdata>=2024.1",
+    "opuslib>=3.0",
+    "webrtcvad-wheels>=2.0",
+    "soxr>=0.5",
+    "numpy>=1.26",
+    "python-dotenv>=1.0",
+]
+
+[project.optional-dependencies]
+# Voz Kokoro (TTS=kokoro). Opcional: em pt-BR soa com sotaque de Portugal.
+kokoro = ["kokoro-onnx>=0.4"]
+# Bibliotecas CUDA para o Whisper rodar na GPU da NVIDIA. Sem elas, o Whisper roda na CPU.
+gpu = [
+    "nvidia-cublas-cu12",
+    "nvidia-cudnn-cu12>=9,<10",
+]
+dev = ["mypy>=1.10"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+ignore_missing_imports = true
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["ponte", "ponte.assistant", "ponte.modes", "ponte.modes.claude", "ponte.modes.gemini", "ponte.voices"]

@@ -1,0 +1,18 @@
+# Teste local: docker compose up --build
+# Na VPS, use também o docker-compose.vps.yml (HTTPS com Caddy). Veja docs/fase-3-vps.md.
+name: boxia
+
+services:
+  ponte:
+    build: .
+    image: boxia-ponte
+    env_file: .env
+    ports:
+      - "8000:8000"
+    volumes:
+      # Modelos do Whisper baixados na primeira partida. Ficam no volume para não baixar de novo.
+      - modelos:/home/ponte/.cache
+    restart: unless-stopped
+
+volumes:
+  modelos:

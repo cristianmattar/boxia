@@ -1,0 +1,11 @@
+.venv/
+.env
+.mypy_cache/
+__pycache__/
+vozes/*.onnx
+vozes/*.onnx.json
+vozes/*.bin
+*.wav
+.sessao-claude/
+gravacoes/
+ponte.egg-info/

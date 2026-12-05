@@ -1,0 +1,24 @@
+# Na VPS: docker compose -f docker-compose.yml -f docker-compose.vps.yml up -d --build
+# A ponte deixa de ficar exposta direto. Só o Caddy fica na internet, com HTTPS automático.
+services:
+  ponte:
+    ports: !reset []
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      DOMINIO: ${DOMINIO:?Defina DOMINIO no .env, por exemplo robo.seudominio.com.br}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_dados:/data
+      - caddy_config:/config
+    depends_on:
+      - ponte
+
+volumes:
+  caddy_dados:
+  caddy_config:

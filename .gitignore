@@ -1,0 +1,6 @@
+# Arquivos de ambiente e gerados, em qualquer pasta
+.env
+.venv/
+__pycache__/
+.mypy_cache/
+*.egg-info/

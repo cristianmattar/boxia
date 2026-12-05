@@ -1,0 +1,12 @@
+# HTTPS automático (Let's Encrypt) para o domínio da ponte.
+# O WebSocket passa pelo mesmo proxy, sem configuração extra.
+{$DOMINIO} {
+	# Só os caminhos que a placa usa. O resto responde 404.
+	@placa path /xiaozhi/* /saude
+	handle @placa {
+		reverse_proxy ponte:8000
+	}
+	handle {
+		respond 404
+	}
+}
