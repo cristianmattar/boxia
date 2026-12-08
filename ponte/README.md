@@ -36,7 +36,7 @@ ponte/
 ├── images.py          Cartões temporários que a placa baixa para mostrar na tela
 ├── assistant/
 │   ├── persona.py     Instruções do assistente, as mesmas em todos os modos
-│   ├── tools.py       Ferramentas do modelo: hora, clima, cotação, agenda, alarmes, pesquisa e controles da placa
+│   ├── tools.py       Ferramentas do modelo: hora, clima, cotação, agenda, alarmes, economia de bateria, pesquisa e controles da placa
 │   ├── views.py       Cartões genéricos (valor, lista, texto e placar): validação dos dados para a tela
 │   ├── cards.py       Desenho dos cartões em imagem, para placas sem a tela nativa
 │   ├── quotes.py      Cotação de moedas e criptomoedas (AwesomeAPI, sem chave)

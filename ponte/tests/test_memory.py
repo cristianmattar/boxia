@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import pytest
 
-import ponte.assistant.memory as memory_module
 from ponte.assistant.memory import Memory
 from ponte.assistant.persona import build_prompt
 from ponte.assistant.tools import Tools, _minutes
@@ -23,7 +22,7 @@ class Relogio:
 @pytest.fixture
 def relogio(monkeypatch: pytest.MonkeyPatch) -> Relogio:
     relogio = Relogio()
-    monkeypatch.setattr(memory_module.time, "monotonic", relogio)
+    monkeypatch.setattr("ponte.assistant.memory.time.monotonic", relogio)
     return relogio
 
 

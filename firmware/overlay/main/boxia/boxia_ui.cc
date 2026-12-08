@@ -53,6 +53,16 @@ constexpr int kRingVolumeStep = 10;   // e sobe a cada toque, até 100
 constexpr const char* kRingVolumeKey = "ringvol";  // volume da pessoa, guardado enquanto o alarme toca
 constexpr int kMinBrightness = 5;  // a barra não apaga a tela: sem ver, não daria para voltar
 constexpr time_t kMissedRepeatS = 30 * 60;  // alarme repetido perdido por mais que isso só é reagendado
+// Economia de bateria: limites dos dois tempos e as chaves em que ficam guardados. 0 é "nunca".
+constexpr int kMinDimS = 10;  // menos que isso, a tela escureceria no meio da leitura de um cartão
+constexpr int kMaxDimS = 3600;
+constexpr int kMaxOffMin = 24 * 60;
+constexpr const char* kDimKey = "pdim";
+constexpr const char* kOffKey = "poff";
+// Desligar por voz: a placa desliga depois de ficar parada por este tempo (a despedida terminou) ou,
+// se a conversa não terminar, quando o tempo máximo desde o pedido vencer.
+constexpr int kPowerOffIdleTicks = 8;   // 1,6 s
+constexpr int kPowerOffMaxTicks = 150;  // 30 s
 
 const char* const kWeekdays[] = {"Domingo", "Segunda-feira", "Terça-feira", "Quarta-feira",
                                  "Quinta-feira", "Sexta-feira", "Sábado"};
@@ -351,6 +361,9 @@ void BoxiaUi::OnRootEvent(lv_event_t* e) {
             if (lv_event_get_target(e) == self->slider_) {
                 break;  // tocar na barra ajusta o nível, não fecha o cartão
             }
+            if (self->power_off_ticks_.exchange(0) > 0) {
+                ESP_LOGI(TAG, "Desligamento cancelado pelo toque na tela");
+            }
             bool ambient = self->view_ == View::kAmbient;
             self->Hide(false);
             if (ambient) {
@@ -388,6 +401,10 @@ void BoxiaUi::Tick() {
     }
     bool alert = alert_.exchange(false);
     auto state = Application::GetInstance().GetDeviceState();
+    if (power_off_ticks_.load() > 0) {
+        CheckPowerOff(state == kDeviceStateIdle);
+        return;  // o aviso de desligamento fica na tela até a placa desligar ou alguém cancelar
+    }
     CheckAlarms(state == kDeviceStateIdle);
     if (ringing_) {
         return;  // o alarme fica na tela até alguém tocar nela, chamar o robô ou passar um minuto
@@ -484,11 +501,17 @@ void BoxiaUi::Handle(const cJSON* message) {
 // Ficam guardados na placa (NVS) e são conferidos pelo relógio dela, então tocam mesmo com a ponte
 // desligada ou sem internet. A ponte cria, lista e cancela pelas ferramentas MCP abaixo.
 
-void BoxiaUi::Start(Display* display, std::function<void()> wake) {
+void BoxiaUi::Start(Display* display, BoardHooks board) {
     if (display == nullptr) {
         return;
     }
-    wake_ = std::move(wake);
+    board_ = std::move(board);
+    {
+        Settings saved("boxia", false);
+        dim_seconds_ = saved.GetInt(kDimKey, dim_seconds_);
+        off_minutes_ = saved.GetInt(kOffKey, off_minutes_);
+    }
+    ApplyPowerSaving();
     {
         DisplayLockGuard lock(display);
         EnsureRoot();
@@ -504,6 +527,85 @@ void BoxiaUi::Start(Display* display, std::function<void()> wake) {
         audio.SetInt("output_volume", saved);
         settings.EraseKey(kRingVolumeKey);
     }
+}
+
+// Economia de bateria
+//
+// Fora do carregador, a placa parada escurece a tela e, se a pessoa quiser, desliga sozinha. O
+// firmware original desligava sempre depois de 5 minutos, o que não serve a um assistente que
+// precisa continuar ouvindo a palavra de ativação: aqui o padrão é nunca desligar. Os dois tempos
+// ficam guardados na placa e são ajustados pela ponte com a ferramenta self.boxia.power.saving.
+
+void BoxiaUi::ApplyPowerSaving() {
+    ESP_LOGI(TAG, "Economia de bateria: tela escurece em %d s, placa desliga em %d min (0: nunca)", dim_seconds_,
+             off_minutes_);
+    if (board_.set_idle_times) {
+        board_.set_idle_times(dim_seconds_ > 0 ? dim_seconds_ : -1, off_minutes_ > 0 ? off_minutes_ * 60 : -1);
+    }
+}
+
+// Lê e, com valores de 0 para cima, troca os tempos. -1 mantém o valor atual. Devolve o ajuste em vigor.
+std::string BoxiaUi::PowerSaving(int dim_seconds, int off_minutes) {
+    int dim = dim_seconds < 0 ? dim_seconds_ : dim_seconds == 0 ? 0 : LV_CLAMP(kMinDimS, dim_seconds, kMaxDimS);
+    int off = off_minutes < 0 ? off_minutes_ : LV_MIN(off_minutes, kMaxOffMin);
+    if (dim != dim_seconds_ || off != off_minutes_) {
+        dim_seconds_ = dim;
+        off_minutes_ = off;
+        Settings settings("boxia", true);
+        settings.SetInt(kDimKey, dim);
+        settings.SetInt(kOffKey, off);
+        ApplyPowerSaving();
+    }
+    char text[64];
+    snprintf(text, sizeof(text), "{\"dim_seconds\":%d,\"off_minutes\":%d}", dim_seconds_, off_minutes_);
+    return text;
+}
+
+// Desligar por voz
+//
+// A ferramenta self.boxia.power.off só marca o pedido. Quem desliga é esta conferência, feita 5 vezes
+// por segundo: ela espera a despedida terminar (a placa fica parada por um instante) e então desliga.
+// Se a conversa não terminar, a placa desliga assim mesmo quando o tempo máximo vencer. Tocar na tela
+// cancela.
+void BoxiaUi::CheckPowerOff(bool idle) {
+    int ticks = power_off_ticks_.fetch_add(1);
+    if (ticks == 1) {
+        power_off_idle_ticks_ = 0;
+        Clear();
+        BuildPowerOff();
+        Show(View::kPowerOff, (kPowerOffMaxTicks + 25) * kTickMs);
+        Enter(root_, 0);
+    }
+    power_off_idle_ticks_ = idle ? power_off_idle_ticks_ + 1 : 0;
+    if (power_off_idle_ticks_ < kPowerOffIdleTicks && ticks < kPowerOffMaxTicks) {
+        return;
+    }
+    power_off_ticks_.store(0);
+    ESP_LOGI(TAG, "Desligando a pedido da pessoa");
+    auto power_off = board_.power_off;
+    Application::GetInstance().Schedule([power_off]() {
+        if (power_off) {
+            power_off();
+        }
+    });
+}
+
+void BoxiaUi::BuildPowerOff() {
+    const int32_t width = LV_HOR_RES - 32;
+    auto line = [&](const char* value, lv_color_t color, lv_align_t align, int32_t y) {
+        lv_obj_t* label = lv_label_create(root_);
+        lv_label_set_text(label, value);
+        lv_label_set_long_mode(label, LV_LABEL_LONG_MODE_WRAP);
+        lv_obj_set_width(label, width);
+        lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_style_text_font(label, TextFont(), 0);
+        lv_obj_set_style_text_color(label, color, 0);
+        lv_obj_remove_flag(label, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_align(label, align, 0, y);
+    };
+    line("Desligando", Accent(), LV_ALIGN_TOP_MID, 28);
+    line("Para ligar de novo, pressione o botão da placa.", Text(), LV_ALIGN_CENTER, 0);
+    line("Toque na tela para cancelar.", Muted(), LV_ALIGN_BOTTOM_MID, -18);
 }
 
 // O alarme toca mais alto que a conversa. Ao parar, o volume da pessoa volta.
@@ -546,6 +648,28 @@ void BoxiaUi::RegisterTools() {
         "Cancel one alarm by id, or all alarms with id 0. Returns how many were cancelled.",
         PropertyList({Property("id", kPropertyTypeInteger, 0, 0, 1000000)}),
         [this](const PropertyList& properties) -> ReturnValue { return CancelAlarm(properties["id"].value<int>()); });
+    mcp.AddTool("self.boxia.power.saving",
+        "Read or change the battery saving, which only applies while the device runs on battery. "
+        "`dim_seconds` is the idle time until the screen dims and `off_minutes` the idle time until the device "
+        "powers itself off; 0 means never. Omit a value, or send -1, to keep it. Returns the settings in effect "
+        "as JSON: dim_seconds and off_minutes.",
+        PropertyList({
+            Property("dim_seconds", kPropertyTypeInteger, -1, -1, kMaxDimS),
+            Property("off_minutes", kPropertyTypeInteger, -1, -1, kMaxOffMin),
+        }),
+        [this](const PropertyList& properties) -> ReturnValue {
+            return PowerSaving(properties["dim_seconds"].value<int>(), properties["off_minutes"].value<int>());
+        });
+    mcp.AddTool("self.boxia.power.off",
+        "Power the device off, on the person's request. It happens right after the current answer is spoken, "
+        "so say goodbye first. While off, the device hears nothing and rings no alarm, and only its button "
+        "turns it back on. Returns true.",
+        PropertyList(),
+        [this](const PropertyList&) -> ReturnValue {
+            int none = 0;
+            power_off_ticks_.compare_exchange_strong(none, 1);  // um pedido já em andamento segue contando
+            return true;
+        });
 }
 
 void BoxiaUi::LoadAlarms() {
@@ -716,7 +840,7 @@ void BoxiaUi::CheckAlarms(bool idle) {
     Enter(root_, 0);
     ringing_ = true;
     ring_ticks_ = kRingEveryTicks;  // o primeiro toque sai já
-    auto wake = wake_;
+    auto wake = board_.wake;
     Application::GetInstance().Schedule([wake]() {
         if (wake) {
             wake();  // sai do modo de economia: a tela volta ao brilho normal

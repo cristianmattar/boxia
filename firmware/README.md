@@ -16,6 +16,8 @@ Uma derivação pequena do [XiaoZhi ESP32](https://github.com/78/xiaozhi-esp32) 
 | Sem alarmes | **Alarmes, timers e lembretes** (também os que se repetem na semana) guardados na placa: tocam e aparecem na tela mesmo com a ponte desligada |
 | Sem timer na tela | **Contagem regressiva** do timer em tela cheia e, com o robô parado, junto do relógio de repouso |
 | Volume e brilho só por voz | **Barra na tela** para ajustar volume e brilho com o dedo |
+| Na bateria, desliga sozinho depois de 5 minutos parado | **Economia de bateria ajustável**: por padrão a placa não desliga sozinha, e você escolhe por voz quando a tela escurece e se ela deve desligar |
+| Sem desligar por comando | **Desligar por voz**: "desliga o robô". Com alarme marcado, ele avisa antes de desligar |
 | Tema trocado só por comando | **Tema automático**: escuro do pôr ao nascer do sol (com `TEMA=auto` na ponte) |
 | Interface em português de Portugal | Interface em **português do Brasil** |
 | Duas palavras de ativação ("Hi, ESP" e uma em chinês) | Uma só: **"Jarvis"**, com menos disparos por engano |
@@ -137,6 +139,37 @@ Os alarmes ficam na memória da placa e são conferidos pelo relógio dela. A po
 Com `timer` verdadeiro, o alarme é um timer: a contagem regressiva aparece na tela quando a ponte envia a tela `timer` e, com o robô parado, divide a tela com o relógio de repouso até o tempo acabar. Um alarme que se repete nunca é timer.
 
 Na hora marcada a placa acende a tela, mostra o lembrete e toca por até um minuto. O toque não depende do volume da conversa: começa em pelo menos 70% e sobe até 100% em poucos segundos. Quando o alarme para, o volume anterior volta. Tocar na tela ou chamar o robô para o alarme. Se a placa estiver no meio de uma conversa, o alarme espera ela terminar. Enquanto houver alarme marcado, a placa não desliga sozinha para economizar bateria.
+
+## Economia de bateria
+
+A economia só age com a placa fora do carregador. No carregador, a tela fica acesa e a placa nunca desliga.
+
+| Ajuste | Padrão | O que faz |
+|---|---|---|
+| Escurecer a tela | 60 segundos | Parada por esse tempo, a tela vai ao brilho mínimo. A placa continua ouvindo a palavra de ativação, e uma conversa, um toque ou um alarme devolvem o brilho |
+| Desligar sozinha | Nunca | Parada por esse tempo, a placa se desliga por completo. Desligada, ela não ouve a palavra de ativação nem toca alarmes, e só volta pelo botão |
+
+O firmware oficial desliga a placa depois de 5 minutos parada na bateria. No Boxia o padrão é nunca desligar, porque um assistente de mesa precisa continuar ouvindo. Em troca, a bateria dura menos: se a placa fica muito tempo longe do carregador, vale ativar o desligamento.
+
+Para mudar, peça ao robô: "desligue sozinho depois de 30 minutos parado", "nunca desligue sozinho", "escureça a tela depois de 2 minutos" ou "como está a economia de bateria?". O ajuste fica guardado na placa e vale mesmo com a ponte desligada. A ponte usa uma ferramenta MCP do firmware:
+
+| Ferramenta | Parâmetros | Retorno |
+|---|---|---|
+| `self.boxia.power.saving` | `dim_seconds` (de 10 a 3600) e `off_minutes` (de 1 a 1440), os dois opcionais. 0 significa nunca. Sem o parâmetro, ou com -1, o valor atual é mantido | JSON com `dim_seconds` e `off_minutes` em vigor |
+
+### Desligar por voz
+
+Diga "desliga o robô". Ele se despede, mostra o aviso "Desligando" e desliga assim que termina de falar. Tocar na tela enquanto o aviso aparece cancela o desligamento. Se houver alarme, timer ou lembrete marcado, o robô avisa que desligado não toca e pergunta se você quer desligar mesmo assim.
+
+| Ferramenta | Parâmetros | Retorno |
+|---|---|---|
+| `self.boxia.power.off` | nenhum | `true`. A placa desliga quando a conversa termina ou, no máximo, 30 segundos depois do pedido |
+
+O aviso dos alarmes é da ponte, que consulta `self.boxia.alarm.list` antes de pedir o desligamento. A ferramenta da placa desliga sempre.
+
+Para ligar de novo, use o botão da placa. Na bateria, o desligamento corta a alimentação. No USB, a placa continua alimentada e fica em sono profundo: o botão BOOT a acorda.
+
+Com alarme, timer ou lembrete marcado, a placa não desliga sozinha, qualquer que seja o ajuste. Se o modo de sono estiver desmarcado no portal de Wi-Fi da placa (aba **Avançado**), a economia de bateria inteira fica desligada.
 
 ## Licenças
 

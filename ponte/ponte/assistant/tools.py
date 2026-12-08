@@ -7,6 +7,10 @@
 - cotacao: cotação de moedas e criptomoedas e conversão entre elas, com o valor em destaque na tela.
 - criar_alarme, listar_alarmes e cancelar_alarme: alarmes guardados na placa (firmware Boxia). Um
   timer (prazo em minutos) mostra a contagem regressiva na tela.
+- economia_de_bateria: consulta e ajusta quando a placa, fora do carregador, escurece a tela e quando
+  desliga sozinha (firmware Boxia). O ajuste fica guardado na placa.
+- desligar_robo: desliga a placa a pedido da pessoa (firmware Boxia). Com alarme marcado, avisa antes
+  e só desliga depois da confirmação.
 - pesquisar_na_internet: repassa a pergunta ao provedor de pesquisa e mostra o cartão que vier com
   a resposta (placar, valor, lista ou texto).
 - encerrar_conversa: tratada pela sessão, que fecha a conversa depois da despedida.
@@ -22,6 +26,7 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import logging
+import math
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 from typing import Any
@@ -29,7 +34,18 @@ from zoneinfo import ZoneInfo
 
 import aiohttp
 
-from ..device import ALARM_ADD, ALARM_CANCEL, ALARM_LIST, BRIGHTNESS, STATUS, THEME, VOLUME, DeviceTools
+from ..device import (
+    ALARM_ADD,
+    ALARM_CANCEL,
+    ALARM_LIST,
+    BRIGHTNESS,
+    POWER_OFF,
+    POWER_SAVING,
+    STATUS,
+    THEME,
+    VOLUME,
+    DeviceTools,
+)
 from . import cards
 from .calendar import PERIODS, Calendar
 from .quotes import QuoteError, Quotes, amount_of, currency_code, quote_result, quote_view
@@ -187,6 +203,50 @@ _ALARMS: list[dict[str, Any]] = [
     },
 ]
 
+# Economia de bateria (firmware Boxia). Os limites são os da placa, que guarda o ajuste.
+_MIN_DIM_S, _MAX_DIM_S = 10, 3600
+_MAX_OFF_MIN = 24 * 60
+_POWER: dict[str, Any] = {
+    "name": "economia_de_bateria",
+    "description": "Consulta ou ajusta a economia de bateria do robô, que só vale com ele fora do carregador: "
+    "depois de quanto tempo parado a tela escurece e depois de quanto tempo parado ele desliga sozinho. Use "
+    "sempre que falarem em economia de bateria ou de energia, modos de energia, suspensão ou em quanto tempo "
+    "o robô fica ligado. Sem parâmetros, só informa o ajuste atual e como mudá-lo. Informe apenas o que a "
+    "pessoa pediu para mudar. Ao ativar o desligamento, avise que, desligado, o robô não ouve o chamado e só "
+    "volta pelo botão.",
+    "parameters": {
+        "type": "OBJECT",
+        "properties": {
+            "escurecer_apos_s": {
+                "type": "INTEGER",
+                "description": f"Segundos parado até a tela escurecer, de {_MIN_DIM_S} a {_MAX_DIM_S}. 0: nunca escurece.",
+            },
+            "desligar_apos_min": {
+                "type": "INTEGER",
+                "description": f"Minutos parado até o robô desligar sozinho, de 1 a {_MAX_OFF_MIN}. 0: nunca desliga sozinho.",
+            },
+        },
+    },
+}
+
+TURN_OFF = "desligar_robo"
+_TURN_OFF: dict[str, Any] = {
+    "name": TURN_OFF,
+    "description": "Desliga o robô por completo, quando a pessoa pedir para desligar o aparelho. Desligado, ele "
+    "não ouve o chamado nem toca alarmes, e só volta pelo botão da placa. Para só parar de ouvir, use "
+    "encerrar_conversa. Se houver alarmes marcados, a ferramenta avisa em vez de desligar: conte isso à pessoa "
+    "e só chame de novo, com confirmar verdadeiro, se ela quiser desligar mesmo assim.",
+    "parameters": {
+        "type": "OBJECT",
+        "properties": {
+            "confirmar": {
+                "type": "BOOLEAN",
+                "description": "Verdadeiro só depois que a pessoa, avisada dos alarmes marcados, confirmar que quer desligar.",
+            }
+        },
+    },
+}
+
 _SEARCH: dict[str, Any] = {
     "name": "pesquisar_na_internet",
     "description": "Pesquisa na internet o que é recente ou que você não sabe com certeza: notícias, resultados "
@@ -329,7 +389,9 @@ def _alarm_seconds(args: dict[str, Any], now: datetime, days: int = 0) -> int | 
                 break
             first += timedelta(days=1)
         moment = first
-    seconds = round((moment - now).total_seconds())
+    # Arredonda para cima: com a fração de segundo descartada, o alarme das 7h tocaria às 6h59min59s
+    # e apareceria na tela como 06:59.
+    seconds = math.ceil((moment - now).total_seconds())
     return seconds if seconds >= 5 else None
 
 
@@ -341,6 +403,19 @@ def _left_text(seconds: int) -> str:
     if minutes:
         return f"{minutes} min {rest} s" if rest else f"{minutes} min"
     return f"{rest} s"
+
+
+def _power_time(value: Any, minimum: int, maximum: int) -> int | None:
+    """Um tempo da economia de bateria como a placa espera: -1 mantém o atual, 0 é nunca. None: inválido."""
+    if value is None or value == "":
+        return -1
+    try:
+        number = round(float(value))
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if number < 0:
+        return None
+    return 0 if number == 0 else max(minimum, min(maximum, number))
 
 
 def _theme_mode(value: Any) -> str:
@@ -393,6 +468,11 @@ class Tools:
         return self._device is not None and self._device.has(ALARM_ADD)
 
     @property
+    def has_power_saving(self) -> bool:
+        """A economia de bateria ajustável existe só no firmware Boxia que anuncia a ferramenta."""
+        return self._device_has(POWER_SAVING)
+
+    @property
     def has_search(self) -> bool:
         return self._search is not None
 
@@ -412,6 +492,10 @@ class Tools:
         result += [{"name": name, **decl} for name, mcp, decl in _DEVICE if self._device_has(mcp)]
         if self.has_alarms:
             result += _ALARMS
+        if self.has_power_saving:
+            result.append(_POWER)
+        if self._device_has(POWER_OFF):
+            result.append(_TURN_OFF)
         if self._search is not None:
             result.append(_SEARCH)
         return result
@@ -444,6 +528,10 @@ class Tools:
                 return {"periodo": title, "compromissos": events}
             if name in ("criar_alarme", "listar_alarmes", "cancelar_alarme") and self.has_alarms:
                 return await self._alarm_call(name, args)
+            if name == "economia_de_bateria" and self.has_power_saving:
+                return await self._power_call(args)
+            if name == TURN_OFF and self._device_has(POWER_OFF):
+                return await self._turn_off_call(args)
             if name == "pesquisar_na_internet" and self._search is not None:
                 return await self._search_call(str(args.get("pergunta") or ""))
             for tool_name, mcp, _ in _DEVICE:
@@ -565,6 +653,65 @@ class Tools:
     def _timer(self, number: int) -> None:
         """Contagem regressiva de um timer. Quem conta é a placa, então o cartão só existe no firmware Boxia."""
         self._card({"view": "timer", "data": {"id": number}}, None)
+
+    # Economia de bateria
+
+    async def _power_call(self, args: dict[str, Any]) -> dict[str, Any]:
+        assert self._device is not None
+        dim = _power_time(args.get("escurecer_apos_s"), _MIN_DIM_S, _MAX_DIM_S)
+        off = _power_time(args.get("desligar_apos_min"), 1, _MAX_OFF_MIN)
+        if dim is None or off is None:
+            return {"erro": "Informe os tempos como números inteiros a partir de zero. Zero significa nunca."}
+        saved = await self._device.call(POWER_SAVING, {"dim_seconds": dim, "off_minutes": off})
+        if not isinstance(saved, dict):
+            return {"erro": "A placa não informou a economia de bateria."}
+        dim_now, off_now = int(saved.get("dim_seconds") or 0), int(saved.get("off_minutes") or 0)
+        dim_text = _left_text(dim_now) if dim_now else ""
+        off_text = _left_text(off_now * 60) if off_now else ""
+        detail = "Parado, fora do carregador"
+        self._show(
+            {
+                "view": "list",
+                "data": {
+                    "title": "Economia de bateria",
+                    "items": [
+                        {"title": "Tela escurece", "detail": detail, "value": dim_text or "Nunca"},
+                        {"title": "Desliga sozinho", "detail": detail, "value": off_text or "Nunca"},
+                    ],
+                },
+            }
+        )
+        return {
+            "ok": True,
+            "tela_escurece": f"depois de {dim_text} parado" if dim_text else "nunca",
+            "desliga_sozinho": f"depois de {off_text} parado" if off_text else "nunca",
+            "observacao": "Vale só fora do carregador. Com alarme ou timer marcado, o robô não desliga sozinho.",
+            "como_mudar": "A pessoa pede por voz, por exemplo: 'desligue sozinho depois de 30 minutos parado', "
+            "'nunca desligue sozinho' ou 'escureça a tela depois de 2 minutos'.",
+        }
+
+    async def _turn_off_call(self, args: dict[str, Any]) -> dict[str, Any]:
+        """Desliga a placa. Com alarme marcado, primeiro avisa: desligada, ela não toca."""
+        assert self._device is not None
+        confirmed = args.get("confirmar") is True or str(args.get("confirmar")).strip().lower() in ("true", "sim")
+        if not confirmed and self.has_alarms:
+            items = await self._device.call(ALARM_LIST)
+            waits = [max(0, int(i.get("seconds", 0))) for i in items if isinstance(i, dict)] if isinstance(items, list) else []
+            if waits:
+                now = datetime.now(ZoneInfo(self._timezone))
+                count = "1 alarme marcado" if len(waits) == 1 else f"{len(waits)} alarmes marcados"
+                return {
+                    "desligado": False,
+                    "aviso": f"Há {count}, e o próximo toca {self._when_text(now + timedelta(seconds=min(waits)))}. "
+                    "Desligado, o robô não toca alarmes. Conte isso à pessoa e pergunte se ela quer desligar mesmo "
+                    "assim. Só se ela confirmar, chame desligar_robo de novo com confirmar verdadeiro.",
+                }
+        await self._device.call(POWER_OFF)
+        return {
+            "ok": True,
+            "instrucao": "O robô desliga assim que você terminar de falar. Despeça-se em uma frase curta e diga "
+            "que ele volta pelo botão da placa.",
+        }
 
     # Cotação
 

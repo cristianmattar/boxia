@@ -28,6 +28,8 @@ O Boxia troca esse servidor por um seu, a **ponte**. A placa continua a mesma. O
 | "O que eu tenho essa semana?" | Lê a sua agenda do Google e lista os compromissos, que você rola com o dedo |
 | "Quem vai estar na reunião das 11h?" | Diz os participantes do compromisso |
 | "Aumenta o volume", "tema escuro" | Ajusta a própria placa e mostra uma barra que você arrasta com o dedo |
+| "Desligue sozinho depois de 30 minutos parado" | Ajusta a economia de bateria: quando a tela escurece e se a placa desliga sozinha fora do carregador (firmware Boxia) |
+| "Desliga o robô" | Desliga a placa. Se houver alarme marcado, avisa antes (firmware Boxia) |
 | "Me lembra de tirar o bolo em 20 minutos" | Marca o timer na placa, mostra a contagem regressiva na tela e toca na hora (firmware Boxia) |
 | "Me acorda às 7h de segunda a sexta" | Cria um alarme que se repete nos dias escolhidos |
 | "Quanto está o dólar?", "quanto é 100 euros em reais?" | Consulta a cotação de agora e mostra o valor em destaque, com a variação do dia |
@@ -100,6 +102,8 @@ O firmware oficial mostra os cartões pequenos e por pouco tempo, e o toque só 
 - Cartão de placar para jogos e cartões de valor, lista e texto para cotações e resultados de pesquisa.
 - Contagem regressiva do timer na tela, também junto do relógio de repouso.
 - Barra de volume e de brilho que você arrasta com o dedo.
+- Economia de bateria ajustável por voz. Por padrão, a placa não desliga sozinha na bateria.
+- Desligar por voz, com aviso quando há alarme marcado.
 - Rosto maior, interface em português do Brasil e "Jarvis" como palavra de ativação.
 
 A gravação faz backup completo da placa antes e preserva o Wi-Fi e a configuração. Veja o [guia do firmware](firmware/README.md).

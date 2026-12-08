@@ -33,7 +33,7 @@ from ...assistant.memory import Memory
 from ...assistant.persona import build_prompt
 from ...assistant.search import Search
 from ...assistant import cards
-from ...assistant.tools import END_CONVERSATION, Render, Tools
+from ...assistant.tools import END_CONVERSATION, TURN_OFF, Render, Tools
 from ...audio import FRAME_MS, IN_RATE, OUT_FRAME_SAMPLES, OUT_RATE, OpusDecoder, OpusEncoder
 from ...config import Config
 from ...device import PREVIEW_IMAGE, THEME, DeviceTools
@@ -59,6 +59,10 @@ _FAREWELL = re.compile(
 # Quando o Google recusa a busca por cota, as próximas conversas ficam sem busca por este tempo,
 # para não atrasar cada conexão com uma tentativa que vai falhar.
 _SEARCH_RETRY_S = 3600
+# Na primeira conversa de uma placa, a ponte espera a lista de ferramentas dela por até este tempo
+# antes de abrir a sessão. O áudio que chega enquanto isso é guardado, até o limite abaixo (15 s).
+_TOOLS_WAIT_S = 4.0
+_MAX_EARLY_PACKETS = 250
 # Tempo do cartão nativo na tela. Pausa enquanto o dedo está na tela (agenda rolando).
 _NATIVE_CARD_MS = 14000
 # Telas que cada versão do firmware Boxia desenha. A placa informa a versão no hello; uma tela que
@@ -116,6 +120,7 @@ def live_config(
             screen=assistant_tools.has_screen,
             calendar=assistant_tools.has_calendar,
             alarms=assistant_tools.has_alarms,
+            power=assistant_tools.has_power_saving,
             memory=memory,
             owner=cfg.owner_name,
         ),
@@ -216,6 +221,10 @@ class GeminiSession:
         self._sentence = ""
         self._last_activity = time.monotonic()
         self._end_after_turn = False  # a pessoa se despediu: encerra depois da despedida
+        self._hold_open = False  # o robô vai fazer uma pergunta: a próxima resposta não encerra a conversa
+        # Áudio que chegou enquanto a placa ainda informava as ferramentas. None: nada sendo guardado.
+        self._early: list[bytes] | None = None
+        self._early_stop = False  # a pessoa soltou o botão (modo manual) antes de a sessão abrir
 
     async def run(self) -> None:
         log.info("[%s] conectado (Gemini Live, modelo %s, voz %s)", self._device, self._cfg.gemini_model, self._cfg.gemini_voice)
@@ -268,11 +277,13 @@ class GeminiSession:
                 log.info("[%s] ouvindo (modo %s)", self._device, msg.get("mode"))
                 self._listening = True
                 self._last_activity = time.monotonic()
-                await self._connected()
+                await self._start_listening()
             elif state == "stop":
                 # Modo manual: a pessoa soltou o botão. Avisa o Gemini que a fala terminou.
                 self._listening = False
-                if self._live is not None:
+                if self._early is not None:
+                    self._early_stop = True
+                elif self._live is not None:
                     with contextlib.suppress(Exception):
                         await self._live.send_realtime_input(audio_stream_end=True)
             elif state == "detect":
@@ -285,9 +296,15 @@ class GeminiSession:
     async def _on_audio(self, packet: bytes) -> None:
         if not self._listening:
             return
-        live = await self._connected()
-        if live is None:
+        if self._early is not None:
+            if len(self._early) < _MAX_EARLY_PACKETS:
+                self._early.append(packet)
             return
+        live = await self._connected()
+        if live is not None:
+            await self._forward(live, packet)
+
+    async def _forward(self, live: Any, packet: bytes) -> None:
         pcm = self._decoder.decode(packet)
         try:
             await live.send_realtime_input(audio=types.Blob(data=pcm, mime_type=f"audio/pcm;rate={IN_RATE}"))
@@ -297,6 +314,39 @@ class GeminiSession:
 
     # Conexão com o Gemini
 
+    async def _start_listening(self) -> None:
+        """Abre a sessão do Gemini para a conversa que começou.
+
+        Na primeira conversa de uma placa, a lista de ferramentas dela ainda está a caminho, por este
+        mesmo WebSocket. Esperar aqui pararia a leitura da conexão, a lista não chegaria a tempo e o
+        modelo ficaria sem os alarmes e os outros recursos do firmware Boxia. Por isso a espera roda
+        em segundo plano, e o áudio que chegar enquanto isso é guardado e enviado depois, em ordem.
+        """
+        if self._early is not None:
+            return
+        board = self._board
+        if self._live is None and board is not None and board.waiting:
+            self._early, self._early_stop = [], False
+            self._spawn(self._connect_after_tools(board))
+            return
+        await self._connected()
+
+    async def _connect_after_tools(self, board: DeviceTools) -> None:
+        early = self._early
+        assert early is not None
+        try:
+            await board.ready(_TOOLS_WAIT_S)
+            live = await self._connected()
+            while early:  # o que chegar durante o envio entra no fim da mesma fila
+                packet = early.pop(0)
+                if live is not None and self._live is live:
+                    await self._forward(live, packet)
+            if self._early_stop and self._live is not None:
+                with contextlib.suppress(Exception):
+                    await self._live.send_realtime_input(audio_stream_end=True)
+        finally:
+            self._early = None
+
     async def _connected(self) -> Any:
         if self._live is not None:
             return self._live
@@ -304,8 +354,6 @@ class GeminiSession:
             if self._live is not None:
                 return self._live
             board = self._board
-            if board is not None:
-                await board.ready()
             # Só promete cartões a quem pode mostrá-los: firmware Boxia, tela colorida com imagem,
             # ou placa cuja lista ainda não chegou (nesse caso a tela é conferida na hora de mostrar).
             can_show = self._native_cards or (board is not None and (not board.known or board.can_show_images))
@@ -442,6 +490,13 @@ class GeminiSession:
                 continue
             result = await self._tools.call(name, dict(call.args or {}))
             log.info("[%s] ferramenta %s(%s) -> %s", self._device, name, call.args or "", _summary(name, result))
+            if name == TURN_OFF:
+                if result.get("ok") is True:
+                    self._end_after_turn = True  # a placa desliga quando a despedida terminar
+                else:
+                    # O robô vai avisar dos alarmes e perguntar: um "pode desligar" na fala da pessoa
+                    # não pode encerrar a conversa antes da resposta dela.
+                    self._hold_open = True
             responses.append(types.FunctionResponse(id=call.id, name=name, response=result))
         self._last_activity = time.monotonic()
         live = self._live
@@ -457,9 +512,10 @@ class GeminiSession:
             user = self._user_text.strip()
             if user:  # a resposta que vem depois de uma ferramenta não tem fala nova da pessoa
                 log.info("[%s] você: %r", self._device, user)
-            if _FAREWELL.search(user) and not self._end_after_turn:
+            if _FAREWELL.search(user) and not self._end_after_turn and not self._hold_open:
                 self._end_after_turn = True
                 log.info("[%s] despedida reconhecida na fala: a conversa será encerrada após a resposta.", self._device)
+            self._hold_open = False
             if user:
                 await self._send({"type": "stt", "text": user})
             await self._send({"type": "llm", "emotion": emotion_for(user) or "neutral"})

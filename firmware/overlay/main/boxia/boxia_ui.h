@@ -27,9 +27,20 @@ public:
 
     static BoxiaUi& GetInstance();
 
-    // Liga as telas, os alarmes e as ferramentas do Boxia. `wake` tira a placa do modo de economia
-    // (tela escurecida) quando um alarme toca. Chamado no construtor da placa.
-    void Start(Display* display, std::function<void()> wake);
+    // O que a placa faz a pedido do Boxia.
+    struct BoardHooks {
+        // Tira a placa do modo de economia (tela escurecida), quando um alarme toca.
+        std::function<void()> wake;
+        // Economia de bateria: segundos parada até a tela escurecer e até a placa se desligar.
+        // -1 em qualquer um dos dois significa nunca.
+        std::function<void(int sleep_seconds, int shutdown_seconds)> set_idle_times;
+        // Desliga a placa agora.
+        std::function<void()> power_off;
+    };
+
+    // Liga as telas, os alarmes e as ferramentas do Boxia. A economia de bateria guardada é
+    // aplicada já aqui. Chamado no construtor da placa.
+    void Start(Display* display, BoardHooks board);
 
     // Com alarme marcado, a placa não pode desligar para economizar bateria: ele não tocaria.
     bool HasPendingAlarm();
@@ -51,7 +62,8 @@ public:
 
 private:
     enum class View {
-        kNone, kClock, kWeather, kAgenda, kLevel, kScore, kValue, kList, kText, kTimer, kAlarm, kAmbient
+        kNone, kClock, kWeather, kAgenda, kLevel, kScore, kValue, kList, kText, kTimer, kAlarm, kAmbient,
+        kPowerOff
     };
 
     struct Alarm {
@@ -92,6 +104,10 @@ private:
     void CheckAlarms(bool idle);
     void BuildAlarm(const Alarm& alarm);
     void StopRinging();
+    std::string PowerSaving(int dim_seconds, int off_minutes);
+    void ApplyPowerSaving();
+    void CheckPowerOff(bool idle);
+    void BuildPowerOff();
     void CheckTheme();
     void Clear();
     void Tick();
@@ -142,9 +158,17 @@ private:
     // Alarmes e lembretes: guardados na placa, para tocarem mesmo sem a ponte.
     std::mutex alarms_mutex_;
     std::vector<Alarm> alarms_;
-    std::function<void()> wake_;
+    BoardHooks board_;
     bool ringing_ = false;
     int ring_ticks_ = 0;
+
+    // Economia de bateria, só com a placa fora do carregador. 0 significa nunca.
+    int dim_seconds_ = 60;  // parada por esse tempo, a tela escurece
+    int off_minutes_ = 0;   // parada por esse tempo, a placa se desliga
+
+    // Desligar por voz. 0: nenhum pedido. Acima disso, conta as conferências desde o pedido.
+    std::atomic<int> power_off_ticks_{0};
+    int power_off_idle_ticks_ = 0;  // conferências seguidas com a placa parada
 };
 
 }  // namespace boxia

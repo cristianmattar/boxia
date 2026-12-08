@@ -195,7 +195,13 @@ def main() -> None:
         InitializeButtons();''',
          '''        InitializeSt7789Display();
         InitializeButtons();
-        boxia::BoxiaUi::GetInstance().Start(display_, [this]() { power_save_timer_->WakeUp(); });
+        boxia::BoxiaUi::GetInstance().Start(display_, {
+            .wake = [this]() { power_save_timer_->WakeUp(); },
+            .set_idle_times = [this](int sleep_seconds, int shutdown_seconds) {
+                power_save_timer_->SetTimeouts(sleep_seconds, shutdown_seconds);
+            },
+            .power_off = [this]() { PowerOff(); },
+        });
         if (cst816d_ != nullptr) {
             boxia::BoxiaUi::GetInstance().RegisterTouch(display_, [this](int& x, int& y) {
                 const auto& point = cst816d_->GetTouchPoint();
@@ -207,12 +213,66 @@ def main() -> None:
                 return true;
             });
         }'''),
+        # O original desligava a placa depois de 5 minutos parada na bateria. No Boxia os tempos vêm
+        # da economia de bateria guardada na placa (BoxiaUi), e o padrão é nunca desligar.
+        ('        power_save_timer_ = new PowerSaveTimer(-1, 60, 300);\n',
+         '        power_save_timer_ = new PowerSaveTimer(-1, 60, -1);  // Boxia: tempos ajustados em BoxiaUi::Start\n'),
+        # O desligamento vira um método, usado também pelo desligar por voz. Na bateria, o pino 3 corta
+        # a alimentação. No USB a placa segue alimentada e fica em sono profundo: o botão BOOT a acorda,
+        # e por isso a trava do pino 3 é solta na partida.
+        ("""    void InitializePowerSaveTimer() {
+        rtc_gpio_init(GPIO_NUM_3);
+""",
+         """    void PowerOff() {
+        ESP_LOGI(TAG, "Shutting down");
+        rtc_gpio_set_level(GPIO_NUM_3, 0);
+        rtc_gpio_hold_en(GPIO_NUM_3);
+        esp_lcd_panel_disp_on_off(panel_, false);
+        rtc_gpio_pullup_en(BOOT_BUTTON_GPIO);
+        rtc_gpio_pulldown_dis(BOOT_BUTTON_GPIO);
+        esp_sleep_enable_ext0_wakeup(BOOT_BUTTON_GPIO, 0);
+        esp_deep_sleep_start();
+    }
+
+    void InitializePowerSaveTimer() {
+        rtc_gpio_init(GPIO_NUM_3);
+        rtc_gpio_hold_dis(GPIO_NUM_3);
+"""),
         # Com alarme marcado a placa não desliga sozinha: desligada, ele não tocaria.
-        ('            ESP_LOGI(TAG, "Shutting down");\n',
-         '            if (boxia::BoxiaUi::GetInstance().HasPendingAlarm()) {\n'
-         '                return;\n'
-         '            }\n'
-         '            ESP_LOGI(TAG, "Shutting down");\n'),
+        ("""            ESP_LOGI(TAG, "Shutting down");
+            rtc_gpio_set_level(GPIO_NUM_3, 0);
+            // 启用保持功能，确保睡眠期间电平不变
+            rtc_gpio_hold_en(GPIO_NUM_3);
+            esp_lcd_panel_disp_on_off(panel_, false); //关闭显示
+            esp_deep_sleep_start();
+""",
+         """            if (boxia::BoxiaUi::GetInstance().HasPendingAlarm()) {
+                return;
+            }
+            PowerOff();
+"""),
+    ])
+
+    # Economia de bateria configurável: os tempos de escurecer a tela e de desligar, antes fixos na
+    # criação do temporizador, passam a poder ser trocados com a placa ligada.
+    patch(root, "main/boards/common/power_save_timer.h", [
+        ('    void WakeUp();\n',
+         '    void WakeUp();\n'
+         '    // Boxia: troca os tempos com a placa ligada. -1 desliga a etapa.\n'
+         '    void SetTimeouts(int seconds_to_sleep, int seconds_to_shutdown);\n'),
+    ])
+    patch(root, "main/boards/common/power_save_timer.cc", [
+        ('void PowerSaveTimer::WakeUp() {\n',
+         '''void PowerSaveTimer::SetTimeouts(int seconds_to_sleep, int seconds_to_shutdown) {
+    // A contagem recomeça antes da troca: um tempo novo menor que o já contado não desliga a placa na hora.
+    ticks_ = 0;
+    seconds_to_sleep_ = seconds_to_sleep;
+    seconds_to_shutdown_ = seconds_to_shutdown;
+    WakeUp();
+}
+
+void PowerSaveTimer::WakeUp() {
+'''),
     ])
     if args.frase:
         custom_wake_phrase(root, args.frase, args.limiar)
