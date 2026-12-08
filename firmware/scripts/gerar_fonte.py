@@ -56,7 +56,8 @@ def render(font: ImageFont.FreeTypeFont, char: str, advance: int, size: int) -> 
     origin = (size, size * 2)
     canvas = Image.new("L", (size * 3, size * 3), 0)
     ImageDraw.Draw(canvas).text(origin, char, font=font, fill=255, anchor="ls")
-    canvas = canvas.point(lambda value: (value + 8) >> 4 if value < 248 else 15)
+    # Tabela de 8 para 4 bits por pixel, com arredondamento: um valor de saída para cada entrada.
+    canvas = canvas.point([(value + 8) >> 4 if value < 248 else 15 for value in range(256)])
     box = canvas.getbbox()
     if box is None:
         return advance, 0, 0, 0, 0, []
