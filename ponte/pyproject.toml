@@ -1,6 +1,6 @@
 [project]
 name = "ponte"
-version = "0.6.1"
+version = "0.7.0"
 description = "Boxia: servidor próprio para o firmware XiaoZhi, com conversa em português pelo Gemini Live ou pelo Claude."
 requires-python = ">=3.11"
 dependencies = [

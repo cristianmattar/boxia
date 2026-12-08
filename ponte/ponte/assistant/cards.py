@@ -1,4 +1,4 @@
-"""Cartões mostrados na tela da placa: relógio, clima e agenda.
+"""Cartões mostrados na tela da placa: relógio, clima, agenda, placar, valor, lista e texto.
 
 Como o firmware XiaoZhi (v2.4.2, estilo padrão) mostra a imagem de self.screen.preview_image:
 - sempre com metade da largura da tela (120 px numa tela de 240), centralizada, no lugar do emoji;
@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import io
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from functools import lru_cache
@@ -34,15 +35,19 @@ class Palette:
     moon: Color
     rain: Color
     bolt: Color
+    up: Color
+    down: Color
 
 
 LIGHT = Palette(
     text=(31, 41, 55), muted=(100, 110, 125), accent=(2, 132, 199), sun=(245, 158, 11),
     cloud=(148, 163, 184), cloud_back=(100, 116, 139), moon=(100, 116, 139), rain=(14, 165, 233), bolt=(234, 179, 8),
+    up=(21, 128, 61), down=(185, 28, 28),
 )
 DARK = Palette(
     text=(240, 244, 250), muted=(156, 166, 180), accent=(79, 195, 247), sun=(255, 202, 40),
     cloud=(207, 216, 220), cloud_back=(144, 164, 174), moon=(236, 239, 241), rain=(79, 195, 247), bolt=(255, 213, 79),
+    up=(74, 222, 128), down=(248, 113, 113),
 )
 
 CARD_WIDTH = 120  # metade da tela de 240 px: o tamanho em que o firmware mostra a imagem
@@ -257,12 +262,18 @@ def weather_card(data: dict[str, Any], now: datetime, width: int = CARD_WIDTH, t
 # Agenda
 
 
+def _header(draw: ImageDraw.ImageDraw, title: str, width: int, s: float, p: Palette) -> None:
+    """Título do cartão, com o traço de destaque embaixo."""
+    font = _font(round(15 * s), bold=True)
+    draw.text((2 * s, 0), _fit(draw, title, font, width - 4 * s), font=font, fill=p.text)
+    draw.rounded_rectangle([2 * s, 21 * s, 22 * s, 23 * s], radius=1, fill=p.accent)
+
+
 def agenda_card(title: str, events: list[dict[str, Any]], width: int = CARD_WIDTH, theme: str = "light") -> bytes:
     p = palette(theme)
     s = width / CARD_WIDTH
     image, draw = _canvas(width, round(170 * s))
-    draw.text((2 * s, 0), title, font=_font(round(15 * s), bold=True), fill=p.text)
-    draw.rounded_rectangle([2 * s, 21 * s, 22 * s, 23 * s], radius=1, fill=p.accent)
+    _header(draw, title, width, s, p)
     if not events:
         font = _font(round(12 * s))
         lines = _wrap(draw, "Você não tem compromissos neste período.", font, width - 8 * s, max_lines=4)
@@ -317,3 +328,106 @@ def score_card(view: dict[str, Any], width: int = CARD_WIDTH, theme: str = "ligh
         for index, line in enumerate(lines):
             draw.text((3 * s, top + index * 13 * s), line, font=small, fill=color)
     return _png(image)
+
+
+# Cartões genéricos: valor, lista e texto. Recebem os dados no formato da tela nativa (views.py).
+
+
+def value_card(view: dict[str, Any], width: int = CARD_WIDTH, theme: str = "light") -> bytes:
+    """Um número em destaque, com o símbolo ou a unidade em letra pequena, a variação e uma nota."""
+    p = palette(theme)
+    s = width / CARD_WIDTH
+    image, draw = _canvas(width, round(112 * s))
+    small = _font(round(11 * s))
+    _center(draw, width, 1 * s, _fit(draw, str(view.get("title", "")), small, width - 4 * s), small, p.muted)
+
+    prefix, number, suffix = (str(view.get(key, "")) for key in ("prefix", "value", "suffix"))
+    gap = 3 * s
+    sides = sum(draw.textlength(text, font=small) + gap for text in (prefix, suffix) if text)
+    big = _biggest(draw, number, width - 4 * s - sides, round(34 * s))
+    x = (width - sides - draw.textlength(number, font=big)) / 2
+    baseline = 58 * s
+    for text, font, color in ((prefix, small, p.muted), (number, big, p.text), (suffix, small, p.muted)):
+        if text:
+            draw.text((x, baseline), text, font=font, fill=color, anchor="ls")
+            x += draw.textlength(text, font=font) + gap
+
+    trend = {"up": p.up, "down": p.down}.get(str(view.get("trend", "")), p.muted)
+    _center(draw, width, 66 * s, _fit(draw, str(view.get("change", "")), small, width - 4 * s), small, trend)
+    for row, line in enumerate(_wrap(draw, str(view.get("note", "")), small, width - 4 * s)):
+        _center(draw, width, (84 + row * 13) * s, line, small, p.muted)
+    return _png(image)
+
+
+def list_card(view: dict[str, Any], width: int = CARD_WIDTH, theme: str = "light") -> bytes:
+    """Lista de itens: título, detalhe embaixo e valor curto à direita. Mostra os que couberem."""
+    p = palette(theme)
+    s = width / CARD_WIDTH
+    image, draw = _canvas(width, round(170 * s))
+    _header(draw, str(view.get("title", "")), width, s, p)
+    font, bold = _font(round(12 * s)), _font(round(12 * s), bold=True)
+    items = [item for item in view.get("items") or [] if isinstance(item, dict)]
+    if not items:
+        empty = str(view.get("empty") or "Não há itens para mostrar.")
+        for row, line in enumerate(_wrap(draw, empty, font, width - 8 * s, max_lines=4)):
+            _center(draw, width, (62 + row * 15) * s, line, font, p.muted)
+        return _png(image)
+    y, shown = 30 * s, 0
+    for position, item in enumerate(items, start=1):
+        index = f"{position}." if view.get("ordered") else ""
+        value = str(item.get("value", ""))
+        left = 2 * s + (draw.textlength(index, font=bold) + 3 * s if index else 0)
+        room = width - 2 * s - left - (draw.textlength(value, font=bold) + 4 * s if value else 0)
+        lines = _wrap(draw, str(item.get("title", "")), font, room)
+        detail = _fit(draw, str(item.get("detail", "")), font, room) if item.get("detail") else ""
+        height = (len(lines) + bool(detail)) * 13 * s + 5 * s
+        if y + height > (158 if len(items) > position else 170) * s:
+            break
+        if index:
+            draw.text((2 * s, y), index, font=bold, fill=p.accent)
+        if value:
+            draw.text((width - 2 * s - draw.textlength(value, font=bold), y), value, font=bold, fill=p.accent)
+        for row, line in enumerate(lines):
+            draw.text((left, y + row * 13 * s), line, font=font, fill=p.text)
+        if detail:
+            draw.text((left, y + len(lines) * 13 * s), detail, font=font, fill=p.muted)
+        y += height
+        shown += 1
+    if len(items) > shown:
+        more = len(items) - shown
+        draw.text((2 * s, 158 * s), "mais 1 item" if more == 1 else f"mais {more} itens", font=_font(round(10 * s)), fill=p.muted)
+    return _png(image)
+
+
+def text_card(view: dict[str, Any], width: int = CARD_WIDTH, theme: str = "light") -> bytes:
+    """Um texto para ler, com título opcional. O que não couber termina em reticências."""
+    p = palette(theme)
+    s = width / CARD_WIDTH
+    image, draw = _canvas(width, round(170 * s))
+    title = str(view.get("title", ""))
+    top = 2.0
+    if title:
+        _header(draw, title, width, s, p)
+        top = 30.0
+    font = _font(round(12 * s))
+    lines = _wrap(draw, str(view.get("text", "")), font, width - 4 * s, max_lines=int((168 - top) // 14))
+    for row, line in enumerate(lines):
+        draw.text((2 * s, (top + row * 14) * s), line, font=font, fill=p.text)
+    return _png(image)
+
+
+_GENERIC: dict[str, Callable[[dict[str, Any], int, str], bytes]] = {
+    "score": score_card,
+    "value": value_card,
+    "list": list_card,
+    "text": text_card,
+}
+
+
+def renderer(card: dict[str, Any]) -> Callable[[int, str], bytes] | None:
+    """Função que desenha o PNG de um cartão genérico, para placas sem a tela nativa dele."""
+    draw = _GENERIC.get(str(card.get("view")))
+    data = card.get("data")
+    if draw is None or not isinstance(data, dict):
+        return None
+    return lambda width, theme: draw(data, width, theme)

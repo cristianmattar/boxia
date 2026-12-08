@@ -61,6 +61,10 @@ _FAREWELL = re.compile(
 _SEARCH_RETRY_S = 3600
 # Tempo do cartão nativo na tela. Pausa enquanto o dedo está na tela (agenda rolando).
 _NATIVE_CARD_MS = 14000
+# Telas que cada versão do firmware Boxia desenha. A placa informa a versão no hello; uma tela que
+# ela ainda não tem vai como imagem, como no firmware oficial.
+_NATIVE_V1 = frozenset({"clock", "weather", "agenda", "level", "score"})
+_NATIVE_V2 = _NATIVE_V1 | {"value", "list", "text", "timer"}
 _search_blocked_until = 0.0
 
 # Firmware oficial: modo de tema escolhido por voz em cada placa. Fica só em memória; ao reiniciar
@@ -140,6 +144,8 @@ def _summary(name: str, result: dict[str, Any]) -> str:
         with_people = sum(1 for e in events if e.get("participantes"))
         plural = "compromisso" if count == 1 else "compromissos"
         return f"{result.get('periodo')}: {count} {plural}, {with_people} com participantes"
+    if name == "cotacao":
+        return str(result.get("convertido") or result.get("cotacao"))
     if name == "pesquisar_na_internet":
         return f"resposta com {len(str(result.get('resposta', '')))} caracteres"
     if name == "listar_alarmes":
@@ -180,6 +186,7 @@ class GeminiSession:
         self._board: DeviceTools | None = None  # ferramentas da placa (MCP), se ela anunciar
         self._background: set[asyncio.Task[None]] = set()
         self._native_cards = False
+        self._native_views: frozenset[str] = frozenset()
         self._tool_pending = False  # ferramenta chamada, resposta falada ainda por vir
         self._tools = Tools(cfg.timezone, cfg.default_city, client_ip, calendar=calendar, search=searcher)
         self._decoder = OpusDecoder()
@@ -246,6 +253,9 @@ class GeminiSession:
             features = msg.get("features") or {}
             # Firmware Boxia: a placa desenha os cartões em tela cheia, com toque e rolagem.
             self._native_cards = bool(features.get("boxia_ui"))
+            version = features.get("boxia_ui_version")
+            newer = isinstance(version, (int, float)) and not isinstance(version, bool) and version >= 2
+            self._native_views = (_NATIVE_V2 if newer else _NATIVE_V1) if self._native_cards else frozenset()
             if features.get("mcp") and self._board is None:
                 self._board = DeviceTools(self._send, self._device)
                 self._spawn(self._board.start())
@@ -624,11 +634,11 @@ class GeminiSession:
 
     async def _show_card(self, native: dict[str, Any], render: Render | None) -> None:
         """Mostra o cartão: nativo no firmware Boxia, ou como imagem no firmware oficial."""
-        if self._native_cards:
+        if native.get("view") in self._native_views:
             await self._send({"type": "boxia", "duration_ms": _NATIVE_CARD_MS, **native})
             return
         if self._board is None or render is None:
-            return  # cartão que só existe no firmware Boxia
+            return  # cartão que só existe no firmware Boxia, ou numa versão mais nova dele
         board = self._board
         # Na primeira conversa a lista da placa pode ainda estar chegando.
         await board.ready(timeout=6.0)

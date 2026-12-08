@@ -69,20 +69,24 @@ O Gemini usa ferramentas durante a conversa. As da placa só aparecem se ela as 
 | "Quem vai estar na reunião das 11h?" | Diz os **participantes** do compromisso, sem contar você e quem recusou o convite |
 | "Aumenta o volume", "diminui o brilho" | Ajusta a placa pelas ferramentas dela |
 | "Tema claro", "tema escuro", "tema automático" | Escolhe o modo do tema da tela |
+| "Quanto está o dólar?", "quanto é 100 euros em reais?", "e o bitcoin?" | Consulta a **cotação** de agora e mostra o valor em destaque, com a variação do dia |
 | "Coloca um alarme para as 7h", "me lembra do remédio em 30 minutos" | Marca o **alarme ou lembrete** na placa (precisa do firmware Boxia) |
+| "Coloca um timer de 10 minutos", "quanto falta no timer?" | Marca o **timer** e mostra a **contagem regressiva** na tela |
 | "Me acorda às 7h de segunda a sexta", "todo dia às 22h me lembra do remédio" | Cria um alarme que **se repete** nos dias escolhidos |
-| "Quais alarmes eu tenho?", "cancela o alarme" | Lista ou cancela os alarmes marcados |
-| "Quanto foi o jogo do Brasil?", "quais as notícias de hoje?" | **Pesquisa na internet**, responde e, se for um jogo, mostra o **placar** na tela |
+| "Quais alarmes eu tenho?", "cancela o alarme" | Lista os alarmes marcados, na voz e na tela, ou cancela |
+| "Quanto foi o jogo do Brasil?", "quais as notícias de hoje?", "quanto fechou a bolsa?" | **Pesquisa na internet**, responde e mostra o **cartão** que combinar com a resposta: placar, valor, lista ou texto |
 | "Conta uma história", "me conta uma curiosidade" | Conversa livre: histórias, piadas, explicações e jogos de perguntas |
 | "Você é muito fofa!" | O rosto fica **apaixonado** e a resposta é carinhosa |
 | "Kkkk", "que engraçado" | O rosto **ri** |
 | "Tchau!" | Despede-se e encerra a conversa |
 
 Como funciona por dentro:
-- **Cartões:** a ponte desenha o PNG no tamanho da tela e a placa o baixa por um endereço aleatório que expira em 5 minutos. Placas sem tela colorida não recebem cartões.
+- **Cartões:** no firmware Boxia a placa desenha o cartão em tela cheia a partir dos dados. No firmware oficial, a ponte desenha o PNG no tamanho da tela e a placa o baixa por um endereço aleatório que expira em 5 minutos. Placas sem tela colorida não recebem cartões. A contagem regressiva do timer só existe no firmware Boxia.
 - **Rosto:** a emoção vem do que você disse, detectada na própria ponte, sem custo e antes da resposta começar. A placa não envia toques na tela ao servidor, então o carinho é pela voz.
+- **Cotação:** vem da [AwesomeAPI](https://docs.awesomeapi.com.br/api-de-moedas), gratuita e sem chave. A ponte envia só os códigos das duas moedas e guarda cada cotação por 1 minuto. O câmbio acompanha o mercado, então à noite e no fim de semana o robô informa o último fechamento e diz de quando ele é. Se a fonte não tiver a moeda ou estiver fora do ar, o robô recorre à pesquisa na internet. Para ações e índices, a pesquisa é sempre o caminho.
+- **Timer:** um pedido com prazo em minutos, de até 24 horas, vira um timer. A placa conta pelo próprio relógio e mostra a contagem regressiva em tela cheia. Com o robô parado, a contagem divide a tela com o relógio de repouso até o tempo acabar. Prazos maiores viram lembretes com data, sem contagem.
 - **Alarmes:** a ponte só converte o pedido em segundos. Quem guarda e toca é a placa, então o alarme funciona com a ponte desligada ou sem internet. São até 8 alarmes, com no máximo 31 dias de antecedência. O toque começa em pelo menos 70% do volume e sobe até 100%, mesmo com a conversa em volume baixo. Com um alarme marcado, a placa não desliga sozinha para economizar bateria.
-- **Pesquisa:** a camada grátis do Gemini não pesquisa no Google. A ponte então oferece ao modelo a ferramenta `pesquisar_na_internet`, respondida por um provedor de pesquisa. O robô avisa antes que vai pesquisar. Veja [Pesquisa na internet](#pesquisa-na-internet).
+- **Pesquisa:** a camada grátis do Gemini não pesquisa no Google. A ponte então oferece ao modelo a ferramenta `pesquisar_na_internet`, respondida por um provedor de pesquisa. O robô avisa antes que vai pesquisar. Junto da resposta, o provedor pode devolver o campo `cartao`, de um dos tipos `placar`, `valor`, `lista` ou `texto`. A ponte confere e corta esses dados antes de mandá-los para a tela, e ignora o cartão que vier incompleto. Veja [Pesquisa na internet](#pesquisa-na-internet).
 - **Agenda:** usa o endereço secreto no formato iCal do Google Agenda, só leitura, atualizado a cada 5 minutos. Para criar eventos seria preciso OAuth, ainda não implementado.
 
 ### Configurar a agenda

@@ -36,8 +36,12 @@ ponte/
 ├── images.py          Cartões temporários que a placa baixa para mostrar na tela
 ├── assistant/
 │   ├── persona.py     Instruções do assistente, as mesmas em todos os modos
-│   ├── tools.py       Ferramentas do modelo: hora, clima, agenda e controles da placa
-│   ├── cards.py       Desenho dos cartões de relógio, clima e agenda
+│   ├── tools.py       Ferramentas do modelo: hora, clima, cotação, agenda, alarmes, pesquisa e controles da placa
+│   ├── views.py       Cartões genéricos (valor, lista, texto e placar): validação dos dados para a tela
+│   ├── cards.py       Desenho dos cartões em imagem, para placas sem a tela nativa
+│   ├── quotes.py      Cotação de moedas e criptomoedas (AwesomeAPI, sem chave)
+│   ├── search.py      Pesquisa na internet pelo Claude ou pelo Gemini, com limites de uso
+│   ├── memory.py      Memória de curto prazo, por placa
 │   ├── emotions.py    Rosto do robô conforme o que a pessoa disse
 │   └── calendar.py    Agenda do Google pelo endereço iCal (só leitura)
 ├── modes/             Um modo por pasta, todos com a mesma interface (Mode.handle)

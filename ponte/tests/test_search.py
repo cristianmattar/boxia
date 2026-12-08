@@ -1,4 +1,4 @@
-"""Pesquisa na internet: leitura da resposta do Claude, placar, limites e a ferramenta do modelo."""
+"""Pesquisa na internet: leitura da resposta do provedor, cartão, limites e a ferramenta do modelo."""
 
 from __future__ import annotations
 
@@ -20,9 +20,9 @@ from ponte.assistant.search import (
     SearchResult,
     make_search,
     parse_answer,
-    score_view,
 )
 from ponte.assistant.tools import Tools
+from ponte.assistant.views import score_view
 
 FUSO = "America/Sao_Paulo"
 PLACAR = {
@@ -37,8 +37,10 @@ PLACAR = {
 }
 
 
-def _json(resposta: str = "O Brasil venceu por 7 a 0.", placar: Any = None) -> str:
-    return json.dumps({"resposta": resposta, "placar": placar}, ensure_ascii=False)
+def _json(resposta: str = "O Brasil venceu por 7 a 0.", placar: Any = None, cartao: Any = None) -> str:
+    if placar is not None:
+        cartao = {"tipo": "placar", **placar}
+    return json.dumps({"resposta": resposta, "cartao": cartao}, ensure_ascii=False)
 
 
 class PesquisaFalsa:
@@ -61,8 +63,8 @@ class PesquisaFalsa:
 def test_resposta_em_json_vira_texto_e_placar() -> None:
     resultado = parse_answer(_json(placar=PLACAR))
     assert resultado.answer == "O Brasil venceu por 7 a 0."
-    assert resultado.score is not None
-    assert resultado.score["home_score"] == 7 and resultado.score["away"] == "Singapura"
+    assert resultado.card is not None and resultado.card["view"] == "score"
+    assert resultado.card["data"]["home_score"] == 7 and resultado.card["data"]["away"] == "Singapura"
 
 
 def test_json_cercado_de_texto_e_fontes_ainda_e_lido() -> None:
@@ -73,7 +75,7 @@ def test_json_cercado_de_texto_e_fontes_ainda_e_lido() -> None:
 def test_texto_sem_json_vira_a_resposta_sem_links() -> None:
     resultado = parse_answer("O jogo foi ontem, segundo o [Diário](https://exemplo.com/x).\n\nSources:\n- a")
     assert resultado.answer == "O jogo foi ontem, segundo o Diário."
-    assert resultado.score is None
+    assert resultado.card is None
 
 
 def test_resposta_vazia_e_erro() -> None:
@@ -283,7 +285,7 @@ async def test_gemini_usa_o_mesmo_formato_de_resposta() -> None:
         return "```json\n" + _json(placar=PLACAR) + "\n```"
 
     resultado = await GeminiSearch("chave", "modelo", runner=responder).search("Quanto foi?", "hoje")
-    assert resultado.score is not None and resultado.score["home"] == "Brasil"
+    assert resultado.card is not None and resultado.card["data"]["home"] == "Brasil"
 
 
 # Dois provedores: o segundo responde quando o primeiro falha
@@ -335,13 +337,46 @@ async def test_pesquisa_devolve_a_resposta_e_mostra_o_placar() -> None:
         mostrados.append(nativo)
         assert desenho(120, "dark").startswith(b"\x89PNG")
 
-    pesquisa = PesquisaFalsa(SearchResult("O Brasil venceu.", score_view(PLACAR)))
+    pesquisa = PesquisaFalsa(SearchResult("O Brasil venceu.", {"view": "score", "data": score_view(PLACAR)}))
     ferramentas = Tools(FUSO, "", show_card=mostrar, search=pesquisa)
     resposta = await ferramentas.call("pesquisar_na_internet", {"pergunta": "Quanto foi o jogo do Brasil?"})
     await asyncio.sleep(0)
     assert resposta["resposta"] == "O Brasil venceu."
     assert pesquisa.perguntas == ["Quanto foi o jogo do Brasil?"]
     assert mostrados[0]["view"] == "score" and mostrados[0]["data"]["home"] == "Brasil"
+
+
+@pytest.mark.parametrize(
+    ("cartao", "tela", "tempo"),
+    [
+        ({"tipo": "valor", "titulo": "Ibovespa", "valor": "128.450", "unidade": "pontos"}, "value", None),
+        ({"tipo": "lista", "titulo": "Notícias", "itens": ["Uma manchete", "Outra manchete"]}, "list", 20000),
+        ({"tipo": "texto", "texto": "Capacidade de se adaptar."}, "text", 20000),
+    ],
+)
+async def test_cartao_da_pesquisa_vai_para_a_tela(cartao: dict[str, Any], tela: str, tempo: int | None) -> None:
+    mostrados: list[dict[str, Any]] = []
+
+    async def mostrar(nativo: dict[str, Any], desenho: Any) -> None:
+        mostrados.append(nativo)
+        assert desenho(120, "light").startswith(b"\x89PNG")
+
+    pesquisa = PesquisaFalsa(parse_answer(_json("Resposta.", cartao=cartao)))
+    await Tools(FUSO, "", show_card=mostrar, search=pesquisa).call("pesquisar_na_internet", {"pergunta": "x"})
+    await asyncio.sleep(0)
+    assert mostrados[0]["view"] == tela
+    assert mostrados[0].get("duration_ms") == tempo  # lista e texto ficam mais tempo, para dar tempo de ler
+
+
+def test_cartao_malformado_nao_derruba_a_resposta() -> None:
+    resultado = parse_answer(_json("Resposta.", cartao={"tipo": "valor", "valor": "sem número"}))
+    assert resultado.answer == "Resposta." and resultado.card is None
+
+
+def test_pedido_ao_provedor_descreve_os_tipos_de_cartao() -> None:
+    pedido = search_module._PROMPT.format(now="hoje", question="x")
+    for tipo in ("placar", "valor", "lista", "texto"):
+        assert f'"tipo": "{tipo}"' in pedido
 
 
 async def test_pesquisa_sem_placar_nao_mostra_cartao() -> None:
