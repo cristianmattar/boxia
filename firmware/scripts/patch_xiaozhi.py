@@ -161,13 +161,16 @@ void Application::StartListening() {'''),
         }
         if (battery_label_ != nullptr) {
             // Boxia: o ícone só dá uma ideia da carga. No lugar dele vai o número, na cor do tema.
+            // O ícone aparece apenas durante a carga, quando ele é o raio que avisa que está carregando.
             // A fonte é herdada da tela: uma cópia do ponteiro ficaria inválida quando o tema recarrega.
             static lv_obj_t* percent_label = nullptr;
             static int shown_level = -1;
             if (percent_label == nullptr) {
                 percent_label = lv_label_create(lv_obj_get_parent(battery_label_));
                 lv_obj_set_style_margin_left(percent_label, 4, 0);
-                lv_obj_add_flag(battery_label_, LV_OBJ_FLAG_HIDDEN);
+            }
+            if (lv_obj_has_flag(battery_label_, LV_OBJ_FLAG_HIDDEN) == charging) {
+                lv_obj_set_flag(battery_label_, LV_OBJ_FLAG_HIDDEN, !charging);
             }
             lv_obj_set_style_text_color(percent_label, lv_obj_get_style_text_color(battery_label_, LV_PART_MAIN), 0);
             if (battery_level != shown_level) {

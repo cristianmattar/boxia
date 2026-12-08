@@ -104,7 +104,7 @@ O firmware oficial mostra os cartões pequenos e por pouco tempo, e o toque só 
 - Relógio de repouso quando o robô está parado, com o clima e o próximo compromisso. São três mostradores e sete fundos, que você troca por voz ou pelo menu do relógio. Um dos fundos é uma [foto sua](docs/foto-de-fundo.md).
 - Atalho para o relógio: arrastar o dedo na tela do robô encerra a conversa e volta para o relógio na hora.
 - Menu no relógio: segurar o dedo nele abre o jogo, o modo silencioso, a aparência, o volume e o brilho.
-- Porcentagem da bateria na barra de status, no lugar do ícone.
+- Porcentagem da bateria na barra de status, no lugar do ícone. Durante a carga, um raio aparece ao lado do número.
 - Aviso de compromisso: a placa toca e mostra o compromisso da agenda minutos antes de ele começar, mesmo sem conversa.
 - Modo silencioso: o aviso de compromisso aparece sem tocar, com um ícone no relógio. Alarmes e timers continuam tocando.
 - Jogo de quebrar blocos, para jogar com o dedo.

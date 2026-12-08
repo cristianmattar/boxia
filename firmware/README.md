@@ -22,7 +22,7 @@ Uma derivação pequena do [XiaoZhi ESP32](https://github.com/78/xiaozhi-esp32) 
 | Sem timer na tela | **Contagem regressiva** do timer em tela cheia e, com o robô parado, junto do relógio de repouso, sem esconder a agenda |
 | Volume e brilho só por voz | **Barra na tela** para ajustar volume e brilho com o dedo |
 | Ajustes só por voz | **Menu no relógio**: segurar o dedo no relógio de repouso abre o jogo, o modo silencioso, a aparência, o volume e o brilho |
-| Bateria só como ícone | **Porcentagem da bateria** no lugar do ícone, na barra de status, e no menu |
+| Bateria só como ícone | **Porcentagem da bateria** no lugar do ícone, na barra de status, e no menu. Durante a carga, um raio aparece ao lado do número |
 | Na bateria, desliga sozinho depois de 5 minutos parado | **Economia de bateria ajustável**: por padrão a placa não desliga sozinha, e você escolhe por voz quando a tela escurece e se ela deve desligar |
 | Sem desligar por comando | **Desligar por voz**: "desliga o robô". Com alarme marcado, ele avisa antes de desligar |
 | Tema trocado só por comando | **Tema automático**: escuro do pôr ao nascer do sol (com `TEMA=auto` na ponte) |

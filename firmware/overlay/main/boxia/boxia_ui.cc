@@ -516,6 +516,7 @@ void BoxiaUi::OnRootEvent(lv_event_t* e) {
             if (self->view_ == View::kAmbient && !self->editing_) {
                 self->ShowMenu();
                 Enter(self->root_, 0);
+                ESP_LOGI(TAG, "Menu aberto pelo toque longo no relógio");
                 lv_indev_wait_release(lv_indev_active());
             }
             break;
@@ -2037,7 +2038,8 @@ void BoxiaUi::ShowMenu() {
     }
     lv_obj_t* list = ScrollColumn(52);
     lv_obj_set_style_pad_row(list, 8, 0);
-    auto item = [&](const char* icon, const char* title, const char* value, MenuAction action) {
+    // toggle: -1 para um item comum, 0 ou 1 para um item com chave desligada ou ligada.
+    auto item = [&](const char* icon, const char* title, int toggle, MenuAction action) {
         lv_obj_t* row = lv_obj_create(list);
         lv_obj_set_size(row, LV_PCT(100), 44);
         lv_obj_set_style_bg_color(row, Text(), 0);
@@ -2045,9 +2047,9 @@ void BoxiaUi::ShowMenu() {
         lv_obj_set_style_bg_opa(row, LV_OPA_30, LV_STATE_PRESSED);  // confirma que o item "pegou" o toque
         lv_obj_set_style_border_width(row, 0, 0);
         lv_obj_set_style_radius(row, 10, 0);
-        lv_obj_set_style_pad_hor(row, 12, 0);
+        lv_obj_set_style_pad_hor(row, 10, 0);
         lv_obj_set_style_pad_ver(row, 0, 0);
-        lv_obj_set_style_pad_column(row, 10, 0);
+        lv_obj_set_style_pad_column(row, 8, 0);
         lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
         lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
         lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
@@ -2064,20 +2066,38 @@ void BoxiaUi::ShowMenu() {
         lv_obj_set_style_text_font(label, TextFont(), 0);
         lv_obj_set_style_text_color(label, Text(), 0);
         lv_obj_set_flex_grow(label, 1);
+        lv_label_set_long_mode(label, LV_LABEL_LONG_MODE_DOTS);
+        lv_obj_set_height(label, lv_font_get_line_height(TextFont()));
 
-        if (value != nullptr) {
-            lv_obj_t* state = lv_label_create(row);
-            lv_label_set_text(state, value);
-            lv_obj_set_style_text_font(state, TextFont(), 0);
-            lv_obj_set_style_text_color(state, Muted(), 0);
+        if (toggle >= 0) {
+            // O estado vai numa chave, e não em texto: "Desligado" tomava o lugar do nome do item.
+            // Ela só mostra o estado. Quem recebe o toque é a linha inteira.
+            lv_obj_t* knob = lv_switch_create(row);
+            lv_obj_set_size(knob, 38, 22);
+            lv_obj_remove_flag(knob, LV_OBJ_FLAG_CLICKABLE);
+            if (toggle > 0) {
+                lv_obj_add_state(knob, LV_STATE_CHECKED);
+            }
+            lv_obj_set_style_radius(knob, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+            lv_obj_set_style_bg_color(knob, Muted(), LV_PART_MAIN);
+            lv_obj_set_style_bg_opa(knob, LV_OPA_50, LV_PART_MAIN);
+            lv_obj_set_style_border_width(knob, 0, LV_PART_MAIN);
+            lv_obj_set_style_radius(knob, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
+            lv_obj_set_style_bg_opa(knob, LV_OPA_TRANSP, LV_PART_INDICATOR);
+            lv_obj_set_style_bg_color(knob, Accent(), static_cast<lv_style_selector_t>(LV_PART_INDICATOR) | LV_STATE_CHECKED);
+            lv_obj_set_style_bg_opa(knob, LV_OPA_COVER, static_cast<lv_style_selector_t>(LV_PART_INDICATOR) | LV_STATE_CHECKED);
+            lv_obj_set_style_radius(knob, LV_RADIUS_CIRCLE, LV_PART_KNOB);
+            lv_obj_set_style_bg_color(knob, lv_color_white(), LV_PART_KNOB);
+            lv_obj_set_style_bg_opa(knob, LV_OPA_COVER, LV_PART_KNOB);
+            lv_obj_set_style_pad_all(knob, -3, LV_PART_KNOB);
         }
     };
-    item(MATERIAL_SYMBOLS_SPORTS_ESPORTS, "Jogo", nullptr, kMenuGame);
-    item(quiet_ ? MATERIAL_SYMBOLS_VOLUME_OFF : MATERIAL_SYMBOLS_NOTIFICATIONS, "Silencioso",
-         quiet_ ? "Ligado" : "Desligado", kMenuSilent);
-    item(MATERIAL_SYMBOLS_IMAGE, "Aparência", nullptr, kMenuLook);
-    item(MATERIAL_SYMBOLS_VOLUME_UP, "Volume", nullptr, kMenuVolume);
-    item(MATERIAL_SYMBOLS_BRIGHTNESS_6, "Brilho", nullptr, kMenuBrightness);
+    item(MATERIAL_SYMBOLS_SPORTS_ESPORTS, "Jogo", -1, kMenuGame);
+    item(quiet_ ? MATERIAL_SYMBOLS_VOLUME_OFF : MATERIAL_SYMBOLS_NOTIFICATIONS, "Silencioso", quiet_ ? 1 : 0,
+         kMenuSilent);
+    item(MATERIAL_SYMBOLS_IMAGE, "Aparência", -1, kMenuLook);
+    item(MATERIAL_SYMBOLS_VOLUME_UP, "Volume", -1, kMenuVolume);
+    item(MATERIAL_SYMBOLS_BRIGHTNESS_6, "Brilho", -1, kMenuBrightness);
     Show(View::kMenu, kMenuMs);
 }
 
