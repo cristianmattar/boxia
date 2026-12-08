@@ -12,6 +12,8 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 
+#include <material_symbols.h>
+
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -85,8 +87,12 @@ constexpr int kReminderChimes = 3;
 constexpr time_t kReminderGraceS = 60;
 constexpr uint32_t kPreviewMs = 8000;  // prévia do relógio depois de trocar a aparência por voz
 constexpr int kEditIdleTicks = 40;     // 8 s sem gesto: a edição do relógio termina sozinha
+constexpr int kGameMaxTicks = 150;     // 30 s: se a conversa não terminar nesse tempo, o pedido do jogo é esquecido
 constexpr int kHomeMaxTicks = 25;      // 5 s: se a conversa não encerrar nesse tempo, o pedido de voltar ao relógio é esquecido
 constexpr const char* kEditHint = "Arraste para trocar";
+constexpr uint32_t kMenuMs = 15000;    // o menu parado fecha sozinho e a tela volta para o relógio
+constexpr uint32_t kMenuCardMs = 8000; // barra de volume ou de brilho aberta pelo menu
+enum MenuAction { kMenuNone, kMenuGame, kMenuSilent, kMenuLook, kMenuVolume, kMenuBrightness };
 
 // Aparência do relógio de repouso. Os nomes sem acento são os que a ponte envia.
 enum Face { kFaceFull, kFaceSimple, kFaceAgenda, kFaceCount };
@@ -262,6 +268,14 @@ const lv_font_t* BoxiaUi::TextFont() const {
     return LV_FONT_DEFAULT;
 }
 
+const lv_font_t* BoxiaUi::IconFont() const {
+    LvglTheme* theme = CurrentTheme();
+    if (theme != nullptr && theme->icon_font() != nullptr) {
+        return theme->icon_font()->font();
+    }
+    return TextFont();
+}
+
 const lv_font_t* BoxiaUi::BigFont() const {
     return &font_boxia_numbers_60;  // Nunito ExtraBold (Google Fonts, OFL): só dígitos e alguns sinais
 }
@@ -347,6 +361,15 @@ void BoxiaUi::RegisterTouch(Display* display, TouchReader reader) {
     EnsureRoot();
     // Com os cartões fechados, o dedo cai na tela do robô: arrastar nela volta para o relógio.
     lv_obj_add_event_cb(lv_screen_active(), OnScreenGesture, LV_EVENT_GESTURE, this);
+    // O jogo é jogado com o dedo, então a ferramenta só existe em placas com toque.
+    McpServer::GetInstance().AddTool("self.boxia.game.start",
+        "Open the brick breaker game on the screen, played with a finger. The game starts when the conversation "
+        "ends. Returns true.",
+        PropertyList(),
+        [this](const PropertyList&) -> ReturnValue {
+            game_pending_.store(1);
+            return true;
+        });
     ESP_LOGI(TAG, "Toque registrado como entrada da interface");
 }
 
@@ -390,6 +413,7 @@ void BoxiaUi::EnsureRoot() {
     theme_auto_ = settings.GetBool("auto", false);
     face_ = LV_CLAMP(0, settings.GetInt("face", 0), kFaceCount - 1);
     background_ = LV_CLAMP(0, settings.GetInt("bg", 0), kBackgroundCount - 1);
+    quiet_ = settings.GetBool("quiet", false);
     sunrise_ = settings.GetInt("rise", 360);
     sunset_ = settings.GetInt("set", 1080);
 
@@ -399,6 +423,7 @@ void BoxiaUi::EnsureRoot() {
 }
 
 void BoxiaUi::Clear() {
+    StopGame();
     lv_anim_delete(root_, nullptr);
     lv_obj_clean(root_);
     time_label_ = nullptr;
@@ -407,6 +432,7 @@ void BoxiaUi::Clear() {
     level_label_ = nullptr;
     countdown_label_ = nullptr;
     countdown_left_ = -1;
+    countdown_small_ = false;
     palette_ = nullptr;
     date_short_ = false;
 }
@@ -428,8 +454,8 @@ void BoxiaUi::Show(View view, uint32_t duration_ms) {
     ApplyBackground();
     lv_obj_remove_flag(root_, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(root_);
-    if (view == View::kAmbient) {
-        lv_timer_pause(hide_timer_);
+    if (view == View::kAmbient || view == View::kGame) {
+        lv_timer_pause(hide_timer_);  // ficam na tela até alguém fechar ou a placa precisar dela
     } else {
         lv_timer_set_period(hide_timer_, duration_ms > 0 ? duration_ms : kDefaultDurationMs);
         lv_timer_reset(hide_timer_);
@@ -441,10 +467,17 @@ void BoxiaUi::Hide(bool fast) {
     if (!visible_) {
         return;
     }
+    // O menu, e o que foi aberto por ele, devolvem a tela para o relógio em vez da tela do robô.
+    if ((home_after_hide_ || view_ == View::kMenu) &&
+        Application::GetInstance().GetDeviceState() == kDeviceStateIdle) {
+        home_ticks_ = 1;
+    }
+    home_after_hide_ = false;
     visible_ = false;
     view_ = View::kNone;
     editing_ = false;
     countdown_label_ = nullptr;  // o cartão some em instantes: a contagem para de ser redesenhada
+    StopGame();
     StopRinging();
     lv_timer_pause(hide_timer_);
     Animate(root_, AnimOpa, LV_OPA_COVER, LV_OPA_TRANSP, fast ? 90 : kExitMs, 0, [](lv_anim_t* a) {
@@ -459,6 +492,12 @@ void BoxiaUi::Hide(bool fast) {
 
 void BoxiaUi::OnRootEvent(lv_event_t* e) {
     auto* self = static_cast<BoxiaUi*>(lv_event_get_user_data(e));
+    if (self->view_ == View::kGame) {
+        if (self->game_ != nullptr) {
+            self->OnGameTouch(lv_event_get_code(e));  // no jogo o dedo move a barra, e um toque não fecha nada
+        }
+        return;
+    }
     switch (lv_event_get_code(e)) {
         case LV_EVENT_PRESSED:
         case LV_EVENT_SCROLL_BEGIN:
@@ -473,9 +512,10 @@ void BoxiaUi::OnRootEvent(lv_event_t* e) {
             }
             break;
         case LV_EVENT_LONG_PRESSED:
-            // Segurar o dedo no relógio de repouso entra na edição da aparência, como num telefone.
+            // Segurar o dedo no relógio de repouso abre o menu. Um esbarrão na tela não abre nada.
             if (self->view_ == View::kAmbient && !self->editing_) {
-                self->SetEditing(true);
+                self->ShowMenu();
+                Enter(self->root_, 0);
                 lv_indev_wait_release(lv_indev_active());
             }
             break;
@@ -549,6 +589,23 @@ void BoxiaUi::Tick() {
         return;  // o alarme fica na tela até alguém tocar nela, chamar o robô ou passar um minuto
     }
     CheckReminders(state == kDeviceStateIdle);
+    if (int pending = game_pending_.load(); pending > 0) {
+        // Jogo pedido por voz: espera a despedida e abre quando a conversa terminar.
+        if (state == kDeviceStateIdle) {
+            game_pending_.store(0);
+            StartGame();
+            Enter(root_, 0);
+            return;
+        }
+        if (pending > kGameMaxTicks) {
+            game_pending_.store(0);
+        } else {
+            game_pending_.store(pending + 1);
+            if (pending > 15 && pending % 5 == 0 && state == kDeviceStateListening) {
+                Application::GetInstance().EndChat();  // a despedida terminou e a placa voltou a ouvir
+            }
+        }
+    }
     if (home_ticks_ > 0 && !alert) {
         if (state == kDeviceStateIdle) {
             home_ticks_ = 0;
@@ -566,8 +623,8 @@ void BoxiaUi::Tick() {
     if (state != kDeviceStateIdle || alert) {
         // Conversa ou alerta: o relógio sai da frente na hora, e depois de um alerta espera mais.
         idle_ms_ = alert ? -kAlertHoldMs : 0;
-        if (view_ == View::kAmbient) {
-            Hide(true);
+        if (view_ == View::kAmbient || view_ == View::kGame || view_ == View::kMenu) {
+            Hide(true);  // chamaram o robô no meio do jogo ou do menu: saem da frente como o relógio
         }
         return;
     }
@@ -576,7 +633,9 @@ void BoxiaUi::Tick() {
     }
     idle_ms_ += kTickMs;
     Alarm timer{0, 0, ""};
-    if (idle_ms_ >= (FindTimer(0, &timer) ? kTimerAmbientAfterMs : kAmbientAfterMs)) {
+    // Só o relógio simples mostra a contagem em destaque: nele ela volta logo para a tela.
+    bool big_countdown = face_ == kFaceSimple && FindTimer(0, &timer);
+    if (idle_ms_ >= (big_countdown ? kTimerAmbientAfterMs : kAmbientAfterMs)) {
         ShowAmbient();
     }
 }
@@ -822,11 +881,18 @@ void BoxiaUi::RegisterTools() {
             power_off_ticks_.compare_exchange_strong(none, 1);  // um pedido já em andamento segue contando
             return true;
         });
+    mcp.AddTool("self.boxia.silent",
+        "Read or set the silent mode. In silent mode the calendar reminder shows on the screen without a sound, "
+        "and the idle clock shows a muted icon. Alarms and timers still ring. `enabled`: 1 turns it on, 0 turns "
+        "it off, -1 only reads. Returns JSON with `silent` and `touch` (true when the board has a touch screen).",
+        PropertyList({Property("enabled", kPropertyTypeInteger, -1, -1, 1)}),
+        [this](const PropertyList& properties) -> ReturnValue { return Silent(properties["enabled"].value<int>()); });
     mcp.AddTool("self.boxia.clock.style",
         "Read or change the look of the idle clock, and show a preview of it. `face`: completo, simples or "
         "agenda. `background`: tema, noite, aurora, por_do_sol, floresta, retrowave or foto (the picture the "
         "bridge serves; until it arrives the theme colors are used). An empty value keeps the current one. "
-        "Returns the look in effect as JSON: face, background and photo (true when the picture is on the board).",
+        "Returns the look in effect as JSON: face, background, photo (true when the picture is on the board) and "
+        "touch (true when the board has a touch screen).",
         PropertyList({
             Property("face", kPropertyTypeString, std::string("")),
             Property("background", kPropertyTypeString, std::string("")),
@@ -1114,7 +1180,8 @@ void BoxiaUi::CheckTheme() {
 // Relógio
 
 void BoxiaUi::BuildClock(bool ambient) {
-    // Com um timer correndo, o relógio de repouso divide a tela com a contagem regressiva.
+    // Com um timer correndo, o relógio simples divide a tela com a contagem regressiva. Os mostradores
+    // completo e de agenda mostram a contagem numa linha só, para o timer não esconder os compromissos.
     Alarm timer{0, 0, ""};
     bool counting = ambient && FindTimer(0, &timer);
     lv_obj_t* shade = nullptr;  // sombra sobre a foto de fundo, quando ela está na tela
@@ -1139,9 +1206,12 @@ void BoxiaUi::BuildClock(bool ambient) {
         localtime_r(&now, &local);
         ambient_minute_ = local.tm_hour * 60 + local.tm_min;
         ambient_dirty_.store(false);
-        if (!counting && BuildFace()) {
+        if (BuildFace(counting ? &timer : nullptr)) {
             last_minute_ = -1;
             UpdateClock();
+            if (countdown_label_ != nullptr) {
+                UpdateCountdown();
+            }
             if (editing_) {
                 BuildEditing();
             }
@@ -1202,6 +1272,9 @@ void BoxiaUi::BuildClock(bool ambient) {
 
     last_minute_ = -1;
     UpdateClock();
+    if (ambient && quiet_) {
+        lv_obj_align(SilentIcon(root_), LV_ALIGN_TOP_RIGHT, -12, 10);
+    }
     if (ambient && editing_) {
         BuildEditing();
     }
@@ -1284,6 +1357,9 @@ int BoxiaUi::FetchAmbient() {
     if (http == nullptr) {
         return kAmbientFailS;
     }
+    // Com "Connection: close" a ponte fecha primeiro, e o cliente HTTP pode ser destruído enquanto a
+    // tarefa de recepção ainda o usa. Com keep-alive quem fecha é a placa, que espera essa tarefa.
+    http->SetKeepAlive(true);
     http->SetTimeout(8000);
     http->SetHeader("Device-Id", SystemInfo::GetMacAddress().c_str());
     if (!token.empty()) {
@@ -1337,6 +1413,7 @@ bool BoxiaUi::FetchPhoto(const std::string& base, const std::string& token, cons
     if (http == nullptr) {
         return false;
     }
+    http->SetKeepAlive(true);  // mesmo motivo de FetchAmbient: a placa é quem fecha a conexão
     http->SetTimeout(10000);
     http->SetHeader("Device-Id", SystemInfo::GetMacAddress().c_str());
     if (!token.empty()) {
@@ -1488,7 +1565,7 @@ void BoxiaUi::RebuildAmbient(bool animate) {
 
 // Monta o mostrador escolhido. Devolve false quando ele não tem o que mostrar (mostrador simples,
 // ou a ponte ainda não mandou clima nem agenda): aí vale o relógio simples.
-bool BoxiaUi::BuildFace() {
+bool BoxiaUi::BuildFace(const Alarm* timer) {
     if (face_ == kFaceSimple) {
         return false;
     }
@@ -1507,13 +1584,13 @@ bool BoxiaUi::BuildFace() {
         }
     }
     if (face_ == kFaceAgenda && agenda) {
-        BuildFaceAgenda(events, now);
+        BuildFaceAgenda(events, now, timer);
         return true;
     }
     if (!agenda && !weather) {
         return false;
     }
-    BuildFaceFull(events, agenda, weather, now);
+    BuildFaceFull(events, agenda, weather, now, timer);
     return true;
 }
 
@@ -1569,7 +1646,8 @@ void BoxiaUi::BuildNoEvents(int32_t y) {
 
 // Mostrador completo: no alto, a data e o clima numa linha só; no meio, a hora; embaixo, o próximo
 // compromisso. Sem linha divisória nem texto de apoio, para a hora respirar.
-void BoxiaUi::BuildFaceFull(const std::vector<Event>& events, bool agenda, bool weather, time_t now) {
+void BoxiaUi::BuildFaceFull(const std::vector<Event>& events, bool agenda, bool weather, time_t now,
+                            const Alarm* timer) {
     const int32_t line = lv_font_get_line_height(TextFont());
     const int32_t big = lv_font_get_line_height(BigFont());
     const int32_t margin = 16;
@@ -1585,7 +1663,14 @@ void BoxiaUi::BuildFaceFull(const std::vector<Event>& events, bool agenda, bool 
     }
     lv_obj_set_style_text_font(date, TextFont(), 0);
     lv_obj_set_style_text_color(date, Muted(), 0);
-    lv_obj_align(date, weather ? LV_ALIGN_TOP_LEFT : LV_ALIGN_TOP_MID, weather ? margin : 0, edge);
+    if (quiet_) {
+        // Modo silencioso: o ícone abre a linha do alto, antes da data.
+        lv_obj_t* icon = SilentIcon(root_);
+        lv_obj_align(icon, LV_ALIGN_TOP_LEFT, margin, edge + (line - lv_font_get_line_height(IconFont())) / 2);
+        lv_obj_align(date, LV_ALIGN_TOP_LEFT, margin + 26, edge);
+    } else {
+        lv_obj_align(date, weather ? LV_ALIGN_TOP_LEFT : LV_ALIGN_TOP_MID, weather ? margin : 0, edge);
+    }
 
     if (weather) {
         std::string icon_name;
@@ -1629,14 +1714,61 @@ void BoxiaUi::BuildFaceFull(const std::vector<Event>& events, bool agenda, bool 
             BuildEvent(events.front(), now, bottom, false);
         }
     }
+    // Com um timer correndo, a contagem entra numa linha logo abaixo da hora.
+    const int32_t block = big + (timer != nullptr ? 4 + line : 0);
+    const int32_t time_y = top + (bottom - top - block) / 2;
     time_label_ = lv_label_create(root_);
     lv_obj_set_style_text_font(time_label_, BigFont(), 0);
     lv_obj_set_style_text_color(time_label_, Text(), 0);
-    lv_obj_align(time_label_, LV_ALIGN_TOP_MID, 0, top + (bottom - top - big) / 2);
+    lv_obj_align(time_label_, LV_ALIGN_TOP_MID, 0, time_y);
+    if (timer != nullptr) {
+        BuildTimerLine(*timer, time_y + big + 4, true);
+    }
+}
+
+// Timer correndo numa linha só: ícone, tempo que falta e o nome. É como os mostradores com agenda
+// mostram a contagem, sem tirar os compromissos da tela.
+void BoxiaUi::BuildTimerLine(const Alarm& timer, int32_t y, bool centered) {
+    const int32_t line = lv_font_get_line_height(TextFont());
+    lv_obj_t* row = lv_obj_create(root_);
+    Plain(row);
+    lv_obj_set_size(row, LV_HOR_RES - 32, line);
+    lv_obj_set_style_pad_column(row, 6, 0);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(row, centered ? LV_FLEX_ALIGN_CENTER : LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER,
+                          LV_FLEX_ALIGN_CENTER);
+    lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(row, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_align(row, LV_ALIGN_TOP_LEFT, 16, y);
+
+    lv_obj_t* icon = lv_label_create(row);
+    lv_label_set_text(icon, MATERIAL_SYMBOLS_SCHEDULE);
+    lv_obj_set_style_text_font(icon, IconFont(), 0);
+    lv_obj_set_style_text_color(icon, Accent(), 0);
+
+    countdown_label_ = lv_label_create(row);
+    lv_obj_set_style_text_color(countdown_label_, Accent(), 0);
+    countdown_id_ = timer.id;
+    countdown_small_ = true;
+
+    // O nome fica com o que sobra da linha: reserva o ícone e a contagem mais larga ("1:00:00").
+    const char* name = timer.label.empty() ? "Timer" : timer.label.c_str();
+    lv_point_t size;
+    lv_text_get_size(&size, "0:00:00", TextFont(), 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    const int32_t room = LV_HOR_RES - 32 - lv_font_get_line_height(IconFont()) - size.x - 12;
+    lv_obj_t* title = lv_label_create(row);
+    lv_label_set_text(title, name);
+    lv_obj_set_style_text_font(title, TextFont(), 0);
+    lv_obj_set_style_text_color(title, Muted(), 0);
+    lv_text_get_size(&size, name, TextFont(), 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    if (size.x > room) {
+        lv_label_set_long_mode(title, LV_LABEL_LONG_MODE_DOTS);
+        lv_obj_set_size(title, std::max<int32_t>(room, 40), line);
+    }
 }
 
 // Mostrador de agenda: a hora menor no alto e os próximos compromissos, até onde a tela couber.
-void BoxiaUi::BuildFaceAgenda(const std::vector<Event>& events, time_t now) {
+void BoxiaUi::BuildFaceAgenda(const std::vector<Event>& events, time_t now, const Alarm* timer) {
     const int32_t line = lv_font_get_line_height(TextFont());
     const int32_t small = lv_font_get_line_height(&font_boxia_numbers_40);
     time_label_ = lv_label_create(root_);
@@ -1648,13 +1780,20 @@ void BoxiaUi::BuildFaceAgenda(const std::vector<Event>& events, time_t now) {
     localtime_r(&now, &local);
     lv_obj_t* date = lv_label_create(root_);
     if (local.tm_year + 1900 >= 2024) {
-        lv_label_set_text_fmt(date, "%s, %d/%d", kWeekdaysShort[local.tm_wday], local.tm_mday, local.tm_mon + 1);
+        if (quiet_) {  // com o ícone do modo silencioso ao lado, a data cede o mês para caber
+            lv_label_set_text_fmt(date, "%s, %d", kWeekdaysShort[local.tm_wday], local.tm_mday);
+        } else {
+            lv_label_set_text_fmt(date, "%s, %d/%d", kWeekdaysShort[local.tm_wday], local.tm_mday, local.tm_mon + 1);
+        }
     } else {
         lv_label_set_text(date, "");
     }
     lv_obj_set_style_text_font(date, TextFont(), 0);
     lv_obj_set_style_text_color(date, Muted(), 0);
     lv_obj_align(date, LV_ALIGN_TOP_RIGHT, -16, 8 + (small - line) / 2);
+    if (quiet_) {
+        lv_obj_align_to(SilentIcon(root_), date, LV_ALIGN_OUT_LEFT_MID, -6, 0);
+    }
 
     lv_obj_t* separator = lv_obj_create(root_);
     lv_obj_set_size(separator, LV_HOR_RES - 32, 1);
@@ -1665,6 +1804,10 @@ void BoxiaUi::BuildFaceAgenda(const std::vector<Event>& events, time_t now) {
     lv_obj_align(separator, LV_ALIGN_TOP_MID, 0, 8 + small + 6);
 
     int32_t y = 8 + small + 13;
+    if (timer != nullptr) {  // a contagem do timer abre a lista, numa linha
+        BuildTimerLine(*timer, y, false);
+        y += line + 6;
+    }
     if (events.empty()) {
         BuildNoEvents(y + (LV_VER_RES - y - 2 * line) / 2);
         return;
@@ -1718,7 +1861,7 @@ void BoxiaUi::CheckReminders(bool idle) {
     BuildReminder(due);
     Show(View::kReminder, kReminderMs);
     Enter(root_, 0);
-    chimes_left_ = kReminderChimes;
+    chimes_left_ = quiet_ ? 0 : kReminderChimes;  // no modo silencioso o aviso só aparece
     chime_ticks_ = kRingEveryTicks;  // o primeiro toque sai já
     auto wake = board_.wake;
     Application::GetInstance().Schedule([wake]() {
@@ -1762,6 +1905,9 @@ void BoxiaUi::BuildReminder(const Event& event) {
         snprintf(hint, sizeof(hint), "Começa em %d minutos.", minutes);
     }
     text(hint, Muted(), LV_ALIGN_BOTTOM_MID, -14, 1);
+    if (quiet_) {
+        lv_obj_align(SilentIcon(root_), LV_ALIGN_TOP_RIGHT, -12, 10);  // explica por que o aviso não tocou
+    }
 }
 
 // Aparência do relógio de repouso
@@ -1793,9 +1939,11 @@ std::string BoxiaUi::ClockStyle(const std::string& face, const std::string& back
     if (background_ == kBackgroundPhoto && !photo_ready_ && ambient_task_ != nullptr) {
         xTaskNotifyGive(ambient_task_);  // a foto ainda não chegou: busca na ponte sem esperar a próxima rodada
     }
-    char text[96];
-    snprintf(text, sizeof(text), "{\"face\":\"%s\",\"background\":\"%s\",\"photo\":%s}", kFaceNames[face_],
-             kBackgroundNames[background_], photo_ready_ ? "true" : "false");
+    // `touch` diz à ponte se vale ensinar a troca pelo dedo: numa placa sem toque ela não cita o gesto.
+    char text[128];
+    snprintf(text, sizeof(text), "{\"face\":\"%s\",\"background\":\"%s\",\"photo\":%s,\"touch\":%s}",
+             kFaceNames[face_], kBackgroundNames[background_], photo_ready_ ? "true" : "false",
+             touch_reader_ ? "true" : "false");
     return text;
 }
 
@@ -1857,6 +2005,153 @@ void BoxiaUi::BuildEditing() {
     lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, -8);
 }
 
+// Modo silencioso
+
+// Ícone do modo silencioso, para o relógio de repouso e o aviso de compromisso.
+lv_obj_t* BoxiaUi::SilentIcon(lv_obj_t* parent) {
+    lv_obj_t* icon = lv_label_create(parent);
+    lv_label_set_text(icon, MATERIAL_SYMBOLS_VOLUME_OFF);
+    lv_obj_set_style_text_font(icon, IconFont(), 0);
+    lv_obj_set_style_text_color(icon, Muted(), 0);
+    return icon;
+}
+
+// Menu do relógio
+//
+// Segurar o dedo no relógio de repouso abre o menu, com o que dá para fazer pelo toque: o jogo, o
+// modo silencioso, a aparência do relógio, o volume e o brilho. Tudo o que está aqui também existe
+// por voz, para as placas sem toque. Parado, o menu fecha sozinho e a tela volta para o relógio.
+void BoxiaUi::ShowMenu() {
+    Clear();
+    Header("Menu");
+    int battery = 0;
+    bool charging = false;
+    bool discharging = false;
+    if (Board::GetInstance().GetBatteryLevel(battery, charging, discharging)) {
+        // A carga da bateria no canto do menu, em número.
+        lv_obj_t* level = lv_label_create(root_);
+        lv_label_set_text_fmt(level, charging ? "Carregando, %d%%" : "Bateria: %d%%", battery);
+        lv_obj_set_style_text_font(level, TextFont(), 0);
+        lv_obj_set_style_text_color(level, Muted(), 0);
+        lv_obj_align(level, LV_ALIGN_TOP_RIGHT, -16, 14);
+    }
+    lv_obj_t* list = ScrollColumn(52);
+    lv_obj_set_style_pad_row(list, 8, 0);
+    auto item = [&](const char* icon, const char* title, const char* value, MenuAction action) {
+        lv_obj_t* row = lv_obj_create(list);
+        lv_obj_set_size(row, LV_PCT(100), 44);
+        lv_obj_set_style_bg_color(row, Text(), 0);
+        lv_obj_set_style_bg_opa(row, LV_OPA_10, 0);
+        lv_obj_set_style_bg_opa(row, LV_OPA_30, LV_STATE_PRESSED);  // confirma que o item "pegou" o toque
+        lv_obj_set_style_border_width(row, 0, 0);
+        lv_obj_set_style_radius(row, 10, 0);
+        lv_obj_set_style_pad_hor(row, 12, 0);
+        lv_obj_set_style_pad_ver(row, 0, 0);
+        lv_obj_set_style_pad_column(row, 10, 0);
+        lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_user_data(row, reinterpret_cast<void*>(static_cast<intptr_t>(action)));
+        lv_obj_add_event_cb(row, OnMenuItem, LV_EVENT_SHORT_CLICKED, this);
+
+        lv_obj_t* symbol = lv_label_create(row);
+        lv_label_set_text(symbol, icon);
+        lv_obj_set_style_text_font(symbol, IconFont(), 0);
+        lv_obj_set_style_text_color(symbol, Accent(), 0);
+
+        lv_obj_t* label = lv_label_create(row);
+        lv_label_set_text(label, title);
+        lv_obj_set_style_text_font(label, TextFont(), 0);
+        lv_obj_set_style_text_color(label, Text(), 0);
+        lv_obj_set_flex_grow(label, 1);
+
+        if (value != nullptr) {
+            lv_obj_t* state = lv_label_create(row);
+            lv_label_set_text(state, value);
+            lv_obj_set_style_text_font(state, TextFont(), 0);
+            lv_obj_set_style_text_color(state, Muted(), 0);
+        }
+    };
+    item(MATERIAL_SYMBOLS_SPORTS_ESPORTS, "Jogo", nullptr, kMenuGame);
+    item(quiet_ ? MATERIAL_SYMBOLS_VOLUME_OFF : MATERIAL_SYMBOLS_NOTIFICATIONS, "Silencioso",
+         quiet_ ? "Ligado" : "Desligado", kMenuSilent);
+    item(MATERIAL_SYMBOLS_IMAGE, "Aparência", nullptr, kMenuLook);
+    item(MATERIAL_SYMBOLS_VOLUME_UP, "Volume", nullptr, kMenuVolume);
+    item(MATERIAL_SYMBOLS_BRIGHTNESS_6, "Brilho", nullptr, kMenuBrightness);
+    Show(View::kMenu, kMenuMs);
+}
+
+// Toque num item. A ação roda logo depois do evento, e não dentro dele, porque ela redesenha a
+// tela e apagaria o próprio item que recebeu o toque.
+void BoxiaUi::OnMenuItem(lv_event_t* e) {
+    auto* self = static_cast<BoxiaUi*>(lv_event_get_user_data(e));
+    auto* row = static_cast<lv_obj_t*>(lv_event_get_current_target(e));
+    self->menu_action_ = static_cast<int>(reinterpret_cast<intptr_t>(lv_obj_get_user_data(row)));
+    lv_async_call(RunMenuAction, self);
+}
+
+void BoxiaUi::RunMenuAction(void* arg) {
+    auto* self = static_cast<BoxiaUi*>(arg);
+    int action = self->menu_action_;
+    self->menu_action_ = kMenuNone;
+    if (self->view_ != View::kMenu) {
+        return;  // o menu saiu da tela antes de a ação rodar
+    }
+    switch (action) {
+        case kMenuGame:
+            self->StartGame();
+            Enter(self->root_, 0);
+            self->home_after_hide_ = true;
+            break;
+        case kMenuSilent:
+            self->quiet_ = !self->quiet_;
+            Settings("boxia", true).SetBool("quiet", self->quiet_);
+            ESP_LOGI(TAG, "Modo silencioso %s pelo menu", self->quiet_ ? "ligado" : "desligado");
+            self->ShowMenu();  // o item passa a mostrar o novo estado
+            break;
+        case kMenuLook:
+            self->ShowAmbient();
+            self->SetEditing(true);
+            break;
+        case kMenuVolume:
+        case kMenuBrightness: {
+            auto& board = Board::GetInstance();
+            bool volume = action == kMenuVolume;
+            int value = 50;
+            if (volume && board.GetAudioCodec() != nullptr) {
+                value = board.GetAudioCodec()->output_volume();
+            } else if (!volume && board.GetBacklight() != nullptr) {
+                value = board.GetBacklight()->brightness();
+            }
+            self->Clear();
+            self->BuildLevelCard(volume, value);
+            self->Show(View::kLevel, kMenuCardMs);
+            Enter(self->root_, 0);
+            self->home_after_hide_ = true;
+            break;
+        }
+        default:
+            break;
+    }
+}
+
+// Lê e, com 0 ou 1, troca o modo silencioso. Chamado na tarefa principal.
+std::string BoxiaUi::Silent(int enabled) {
+    Display* display = Board::GetInstance().GetDisplay();
+    if (enabled >= 0 && display != nullptr) {
+        DisplayLockGuard lock(display);
+        EnsureRoot();
+        quiet_ = enabled > 0;
+        Settings("boxia", true).SetBool("quiet", quiet_);
+        ambient_dirty_.store(true);
+        ESP_LOGI(TAG, "Modo silencioso %s", quiet_ ? "ligado" : "desligado");
+    }
+    char text[48];
+    snprintf(text, sizeof(text), "{\"silent\":%s,\"touch\":%s}", quiet_ ? "true" : "false",
+             touch_reader_ ? "true" : "false");
+    return text;
+}
+
 // Timer: contagem regressiva em destaque. A placa conta pelo próprio relógio, então a contagem não
 // depende da ponte nem da rede. Quando chega a zero, o timer toca como um alarme.
 
@@ -1909,7 +2204,8 @@ void BoxiaUi::UpdateCountdown() {
     char text[16];
     FormatRemaining(text, sizeof(text), left);
     // A fonte é escolhida a cada segundo: "1:00:00" pede a menor, e "59:59" já cabe na maior.
-    lv_obj_set_style_text_font(countdown_label_, NumberFont(text, countdown_width_, countdown_big_), 0);
+    lv_obj_set_style_text_font(
+        countdown_label_, countdown_small_ ? TextFont() : NumberFont(text, countdown_width_, countdown_big_), 0);
     lv_label_set_text(countdown_label_, text);
 }
 
@@ -2072,9 +2368,13 @@ void BoxiaUi::BuildScore(const cJSON* data) {
 // O brilho acompanha o dedo em tempo real. O volume é aplicado ao soltar, porque cada mudança é
 // gravada na memória da placa.
 void BoxiaUi::BuildLevel(const cJSON* data) {
-    level_is_volume_ = strcmp(String(data, "kind", "volume"), "brightness") != 0;
+    BuildLevelCard(strcmp(String(data, "kind", "volume"), "brightness") != 0, Number(data, "value", 50));
+}
+
+void BoxiaUi::BuildLevelCard(bool volume, int level) {
+    level_is_volume_ = volume;
     int minimum = level_is_volume_ ? 0 : kMinBrightness;
-    int value = LV_CLAMP(minimum, Number(data, "value", 50), 100);
+    int value = LV_CLAMP(minimum, level, 100);
 
     lv_obj_t* title = lv_label_create(root_);
     lv_label_set_text(title, level_is_volume_ ? "Volume" : "Brilho");

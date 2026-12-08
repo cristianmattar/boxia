@@ -62,6 +62,8 @@ def build_prompt(
     search_tool: bool = False,
     power: bool = False,
     clock_style: bool = False,
+    silent: bool = False,
+    game: bool = False,
 ) -> str:
     """Monta as instruções.
 
@@ -121,6 +123,10 @@ def build_prompt(
         )
     if clock_style:
         abilities.append("trocar o mostrador e o fundo do relógio de repouso")
+    if silent:
+        abilities.append("ligar e desligar o modo silencioso, em que os avisos de compromisso aparecem sem tocar")
+    if game:
+        abilities.append("abrir na tela um jogo de quebrar blocos, quando pedirem esse jogo (os jogos de conversa continuam com você)")
     if search:
         abilities.append("pesquisar na internet")
     limits = ["tocar música", "enviar mensagens", "controlar outros aparelhos"]

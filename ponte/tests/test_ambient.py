@@ -19,7 +19,7 @@ from ponte.ambient import Ambient
 from ponte.assistant.persona import build_prompt
 from ponte.assistant.tools import Tools, _clock_option
 from ponte.config import Config
-from ponte.device import CLOCK_STYLE
+from ponte.device import CLOCK_STYLE, GAME, SILENT
 from ponte.photo import Photo, to_rgb565
 from ponte.server import AMBIENT_PATH, PHOTO_PATH, build_app
 
@@ -316,3 +316,135 @@ def test_instrucoes_citam_o_relogio_so_quando_ele_existe() -> None:
     }  # fmt: skip
     assert "relógio de repouso" in build_prompt(**base, clock_style=True)
     assert "relógio de repouso" not in build_prompt(**base)
+
+
+# Modo silencioso
+
+
+class PlacaComSilencioso:
+    def __init__(self, com_silencioso: bool = True, resposta: Any = None) -> None:
+        self.com_silencioso = com_silencioso
+        self.resposta = resposta
+        self.silencioso = False
+        self.chamadas: list[tuple[str, dict[str, Any]]] = []
+
+    def has(self, ferramenta: str) -> bool:
+        return self.com_silencioso and ferramenta == SILENT
+
+    async def call(self, nome: str, argumentos: dict[str, Any] | None = None) -> Any:
+        argumentos = argumentos or {}
+        self.chamadas.append((nome, argumentos))
+        if self.resposta is not None:
+            return self.resposta
+        if argumentos["enabled"] >= 0:
+            self.silencioso = argumentos["enabled"] == 1
+        return {"silent": self.silencioso}
+
+
+def _com_silencioso(placa: PlacaComSilencioso) -> Tools:
+    return Tools(FUSO, "", device=placa)  # type: ignore[arg-type]
+
+
+def test_modo_silencioso_so_aparece_quando_a_placa_tem_a_ferramenta() -> None:
+    assert "modo_silencioso" in {d["name"] for d in _com_silencioso(PlacaComSilencioso()).declarations()}
+    assert "modo_silencioso" not in {d["name"] for d in _com_silencioso(PlacaComSilencioso(False)).declarations()}
+
+
+@pytest.mark.parametrize(("ativar", "enviado"), [(True, 1), ("sim", 1), (False, 0), ("false", 0), (None, -1), ("", -1)])
+async def test_pedido_vira_o_valor_que_a_placa_espera(ativar: Any, enviado: int) -> None:
+    placa = PlacaComSilencioso()
+    await _com_silencioso(placa).call("modo_silencioso", {} if ativar is None else {"ativar": ativar})
+    assert placa.chamadas == [(SILENT, {"enabled": enviado})]
+
+
+async def test_resposta_diz_o_que_o_modo_silencioso_faz() -> None:
+    placa = PlacaComSilencioso()
+    ligado = await _com_silencioso(placa).call("modo_silencioso", {"ativar": True})
+    assert ligado["silencioso"] is True and "sem tocar" in ligado["efeito"] and "Alarmes" in ligado["efeito"]
+    desligado = await _com_silencioso(placa).call("modo_silencioso", {"ativar": False})
+    assert desligado["silencioso"] is False and "voltam a tocar" in desligado["efeito"]
+
+
+async def test_resposta_inesperada_da_placa_sobre_o_silencioso_vira_erro() -> None:
+    assert "erro" in await _com_silencioso(PlacaComSilencioso(resposta="ok")).call("modo_silencioso", {})
+
+
+def test_instrucoes_citam_o_modo_silencioso_so_quando_ele_existe() -> None:
+    base: dict[str, Any] = {
+        "name": "Boxia", "feminine": None, "timezone": FUSO, "text_to_speech": False, "tools": True, "search": False,
+    }  # fmt: skip
+    assert "modo silencioso" in build_prompt(**base, silent=True)
+    assert "modo silencioso" not in build_prompt(**base)
+
+
+# Jogo
+
+
+class PlacaComJogo:
+    def __init__(self, com_toque: bool = True) -> None:
+        self.com_toque = com_toque
+        self.chamadas: list[str] = []
+
+    def has(self, ferramenta: str) -> bool:
+        return self.com_toque and ferramenta == GAME
+
+    async def call(self, nome: str, argumentos: dict[str, Any] | None = None) -> Any:
+        self.chamadas.append(nome)
+        return True
+
+
+def test_jogo_so_aparece_em_placas_com_toque() -> None:
+    com = Tools(FUSO, "", device=PlacaComJogo())  # type: ignore[arg-type]
+    sem = Tools(FUSO, "", device=PlacaComJogo(com_toque=False))  # type: ignore[arg-type]
+    assert "abrir_jogo" in {d["name"] for d in com.declarations()}
+    assert "abrir_jogo" not in {d["name"] for d in sem.declarations()}
+
+
+async def test_abrir_o_jogo_chama_a_placa() -> None:
+    placa = PlacaComJogo()
+    resposta = await Tools(FUSO, "", device=placa).call("abrir_jogo", {})  # type: ignore[arg-type]
+    assert resposta["ok"] is True and placa.chamadas == [GAME]
+
+
+async def test_sem_toque_o_pedido_do_jogo_devolve_erro() -> None:
+    placa = PlacaComJogo(com_toque=False)
+    resposta = await Tools(FUSO, "", device=placa).call("abrir_jogo", {})  # type: ignore[arg-type]
+    assert "erro" in resposta and placa.chamadas == []
+
+
+def test_instrucoes_citam_o_jogo_so_quando_ele_existe() -> None:
+    base: dict[str, Any] = {
+        "name": "Boxia", "feminine": None, "timezone": FUSO, "text_to_speech": False, "tools": True, "search": False,
+    }  # fmt: skip
+    assert "quebrar blocos" in build_prompt(**base, game=True)
+    assert "quebrar blocos" not in build_prompt(**base)
+
+
+# Placas sem toque
+
+
+async def test_gesto_do_relogio_so_e_ensinado_a_placas_com_toque() -> None:
+    class Placa(PlacaComRelogio):
+        def __init__(self, toque: bool) -> None:
+            super().__init__()
+            self.toque = toque
+
+        async def call(self, nome: str, argumentos: dict[str, Any] | None = None) -> Any:
+            return {**await super().call(nome, argumentos), "touch": self.toque}
+
+    com = await _ferramentas(Placa(True)).call("estilo_do_relogio", {})
+    sem = await _ferramentas(Placa(False)).call("estilo_do_relogio", {})
+    assert "tocar em Aparência" in com["pelo_toque"] and "pelo_toque" not in sem
+
+
+async def test_botao_do_silencioso_so_e_ensinado_a_placas_com_toque() -> None:
+    com = await _com_silencioso(PlacaComSilencioso(resposta={"silent": True, "touch": True})).call("modo_silencioso", {})
+    sem = await _com_silencioso(PlacaComSilencioso(resposta={"silent": True, "touch": False})).call("modo_silencioso", {})
+    antigo = await _com_silencioso(PlacaComSilencioso(resposta={"silent": True})).call("modo_silencioso", {})
+    assert "tocar em Silencioso" in com["pelo_toque"]
+    assert "pelo_toque" not in sem and "pelo_toque" not in antigo
+
+
+def test_jogo_da_tela_nao_toma_o_lugar_dos_jogos_de_conversa() -> None:
+    declaracao = next(d for d in Tools(FUSO, "", device=PlacaComJogo()).declarations() if d["name"] == "abrir_jogo")  # type: ignore[arg-type]
+    assert "pergunte" in declaracao["description"] and "charadas" in declaracao["description"]

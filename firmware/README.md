@@ -12,13 +12,17 @@ Uma derivação pequena do [XiaoZhi ESP32](https://github.com/78/xiaozhi-esp32) 
 | Rosto de 32 px | **Rosto de 128 px** e ícones de clima no mesmo estilo |
 | Tela parada quando ocioso | **Relógio de repouso** depois de 20 segundos sem conversa, com o clima e o próximo compromisso; tocar nele acorda o robô |
 | Para sair da tela do robô, só esperando | **Atalho para o relógio**: arrastar o dedo na tela do robô encerra a conversa e mostra o relógio na hora |
-| Uma aparência só | **Três mostradores e sete fundos** para o relógio de repouso, trocados por voz ou segurando o dedo na tela. Um dos fundos é uma [foto sua](../docs/foto-de-fundo.md) |
+| Uma aparência só | **Três mostradores e sete fundos** para o relógio de repouso, trocados por voz ou pelo menu do relógio. Um dos fundos é uma [foto sua](../docs/foto-de-fundo.md) |
 | Sem aviso da agenda | **Aviso de compromisso**: a placa toca e mostra o compromisso minutos antes de ele começar, mesmo sem conversa |
+| Sem jogos | **Jogo de quebrar blocos**, jogado com o dedo, aberto por voz |
+| Sem modo silencioso | **Modo silencioso**: o aviso de compromisso aparece sem tocar, e o relógio de repouso mostra o ícone de som desligado |
 | Sem cartão de jogo | **Placar** em tela cheia, com os times e a situação da partida |
 | Sem cartões para outros assuntos | Três cartões genéricos: **valor** (número em destaque com variação, para cotações e conversões), **lista** rolável e **texto** |
 | Sem alarmes | **Alarmes, timers e lembretes** (também os que se repetem na semana) guardados na placa: tocam e aparecem na tela mesmo com a ponte desligada |
-| Sem timer na tela | **Contagem regressiva** do timer em tela cheia e, com o robô parado, junto do relógio de repouso |
+| Sem timer na tela | **Contagem regressiva** do timer em tela cheia e, com o robô parado, junto do relógio de repouso, sem esconder a agenda |
 | Volume e brilho só por voz | **Barra na tela** para ajustar volume e brilho com o dedo |
+| Ajustes só por voz | **Menu no relógio**: segurar o dedo no relógio de repouso abre o jogo, o modo silencioso, a aparência, o volume e o brilho |
+| Bateria só como ícone | **Porcentagem da bateria** no lugar do ícone, na barra de status, e no menu |
 | Na bateria, desliga sozinho depois de 5 minutos parado | **Economia de bateria ajustável**: por padrão a placa não desliga sozinha, e você escolhe por voz quando a tela escurece e se ela deve desligar |
 | Sem desligar por comando | **Desligar por voz**: "desliga o robô". Com alarme marcado, ele avisa antes de desligar |
 | Tema trocado só por comando | **Tema automático**: escuro do pôr ao nascer do sol (com `TEMA=auto` na ponte) |
@@ -139,7 +143,7 @@ Os alarmes ficam na memória da placa e são conferidos pelo relógio dela. A po
 
 `days` faz o alarme se repetir toda semana no mesmo horário local. É uma máscara de bits: o bit 0 é a segunda-feira e o bit 6 é o domingo. Assim, 31 são os dias úteis e 127 são todos os dias. Com 0, o alarme toca uma vez só. Se a placa estava desligada na hora de um alarme repetido, ele não toca atrasado: fica para o próximo dia marcado.
 
-Com `timer` verdadeiro, o alarme é um timer: a contagem regressiva aparece na tela quando a ponte envia a tela `timer` e, com o robô parado, divide a tela com o relógio de repouso até o tempo acabar. Um alarme que se repete nunca é timer.
+Com `timer` verdadeiro, o alarme é um timer: a contagem regressiva aparece na tela quando a ponte envia a tela `timer` e, com o robô parado, fica junto do relógio de repouso até o tempo acabar. No mostrador simples a contagem divide a tela com a hora, em destaque. Nos mostradores completo e de agenda ela ocupa uma linha só (ícone, tempo que falta e nome), para o timer não esconder os compromissos. Um alarme que se repete nunca é timer.
 
 Na hora marcada a placa acende a tela, mostra o lembrete e toca por até um minuto. O toque não depende do volume da conversa: começa em pelo menos 70% e sobe até 100% em poucos segundos. Quando o alarme para, o volume anterior volta. Tocar na tela ou chamar o robô para o alarme. Se a placa estiver no meio de uma conversa, o alarme espera ela terminar. Enquanto houver alarme marcado, a placa não desliga sozinha para economizar bateria.
 
@@ -161,6 +165,20 @@ O endereço é o mesmo do WebSocket, com `http` no lugar de `ws`, e a placa se i
 
 Para não esperar os 20 segundos, arraste o dedo na tela do robô, em qualquer direção: a conversa em andamento é encerrada e o relógio aparece na hora. Um toque no relógio chama o robô de volta.
 
+### Menu
+
+Segurar o dedo no relógio de repouso abre o menu. Um toque curto continua chamando o robô, e um esbarrão na tela não abre nada.
+
+| Item | O que faz |
+|---|---|
+| Jogo | Abre o jogo de quebrar blocos |
+| Silencioso | Liga ou desliga o modo silencioso. O item mostra o estado atual |
+| Aparência | Entra na edição do mostrador e do fundo do relógio |
+| Volume | Abre a barra de volume |
+| Brilho | Abre a barra de brilho |
+
+O canto do menu mostra a carga da bateria em porcentagem. Um toque fora dos itens fecha o menu, e parado por 15 segundos ele fecha sozinho. Ao fechar o menu, ou o que foi aberto por ele, a tela volta para o relógio. Tudo o que está no menu também existe por voz, menos o jogo, que só faz sentido com o dedo.
+
 ### Mostradores e fundos
 
 | Mostrador | O que mostra |
@@ -174,7 +192,7 @@ Os fundos são `tema` (as cores do tema claro ou escuro), `noite`, `aurora`, `po
 Há dois jeitos de trocar, e a escolha fica guardada na placa:
 
 - **Por voz:** "coloca o fundo retrowave no relógio", "quero o mostrador de agenda". A prévia aparece por alguns segundos.
-- **Pelo toque:** segure o dedo no relógio de repouso até aparecer a moldura. Arraste para os lados para trocar o mostrador e para cima ou para baixo para trocar o fundo. Um toque conclui, e a edição parada por 8 segundos termina sozinha. Sem segurar antes, arrastar não muda nada, para um esbarrão na tela não trocar a aparência.
+- **Pelo toque:** segure o dedo no relógio de repouso para abrir o menu e toque em **Aparência**. Uma moldura aparece em volta da tela. Arraste para os lados para trocar o mostrador e para cima ou para baixo para trocar o fundo. Um toque conclui, e a edição parada por 8 segundos termina sozinha. Fora da edição, arrastar não muda nada, para um esbarrão na tela não trocar a aparência.
 
 | Ferramenta | Parâmetros | Retorno |
 |---|---|---|
@@ -193,6 +211,37 @@ A resposta são os pixels prontos para desenhar, sem cabeçalho: largura × altu
 ### Aviso de compromisso
 
 A placa guarda os horários que recebeu. Quando faltam `remind_s` segundos para um compromisso (10 minutos por padrão, `AGENDA_AVISO_MIN` na ponte), ela acende a tela, mostra o compromisso por um minuto e toca três vezes, no volume da conversa. Como os horários ficam na placa, o aviso sai mesmo que a ponte caia depois. Durante uma conversa o aviso espera ela terminar; se o compromisso já tiver começado há mais de um minuto, é descartado. Tocar na tela fecha o aviso. Ficam de fora os compromissos de dia inteiro, os cancelados e os que você recusou. Com `remind_s` igual a 0 não há aviso.
+
+### Modo silencioso
+
+No modo silencioso, o aviso de compromisso acende a tela e mostra o cartão, mas não toca. O relógio de repouso e o próprio aviso mostram o ícone de som desligado, para ficar claro que o modo está ligado. Alarmes, timers e lembretes continuam tocando, como num telefone, e a conversa segue com som. A escolha fica guardada na placa.
+
+- **Por voz:** "ativa o modo silencioso", "desliga o modo silencioso" ou "o modo silencioso está ligado?".
+- **Pelo toque:** segure o dedo no relógio de repouso para abrir o menu e toque em **Silencioso**.
+
+| Ferramenta | Parâmetros | Retorno |
+|---|---|---|
+| `self.boxia.silent` | `enabled`: 1 liga, 0 desliga e -1 (ou ausente) só consulta | JSON com `silent`, verdadeiro quando o modo está ligado |
+
+## Jogo
+
+Diga "abre o jogo de blocos", ou segure o dedo no relógio de repouso e toque em **Jogo** no menu. O jogo de quebrar blocos ocupa a tela: a barra segue o dedo e soltar o dedo lança a bola. A bola acelera a cada quatro blocos quebrados, e cada fase começa mais rápida que a anterior. São três vidas, e o recorde fica guardado na placa. Para sair, toque no X no alto da tela ou chame o robô. Um alarme ou aviso de compromisso também fecha o jogo para aparecer.
+
+Se você só disser "quero jogar", o robô pergunta qual jogo: os de conversa (perguntas, charadas, adivinhação) continuam existindo, e o da tela só abre quando é ele que você pede.
+
+O firmware conta o tempo da interface em saltos de 50 ms, o que limitaria o jogo a 20 quadros por segundo. Enquanto o jogo está aberto, o LVGL lê o tempo do relógio do sistema, com precisão de 1 ms, e o jogo roda a 30 quadros por segundo. Ao fechar, a contagem normal volta.
+
+| Ferramenta | Parâmetros | Retorno |
+|---|---|---|
+| `self.boxia.game.start` | nenhum | `true`. O jogo abre quando a conversa termina |
+
+## Placas sem toque
+
+O que depende do dedo só existe em placas com toque, e a própria placa informa isso, sem configuração:
+
+- A ferramenta do jogo só é registrada quando a placa tem toque. Sem ela, a ponte não oferece o jogo ao modelo.
+- As respostas de `self.boxia.clock.style` e `self.boxia.silent` trazem `touch`. Só com `touch` verdadeiro a ponte ensina o caminho pelo menu.
+- O menu, a edição do relógio e o atalho de arrastar para voltar a ele nascem de gestos, então simplesmente não acontecem numa tela sem toque. Nela, a aparência, o modo silencioso, o volume e o brilho são trocados por voz.
 
 ## Economia de bateria
 

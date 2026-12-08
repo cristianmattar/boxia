@@ -1,5 +1,5 @@
 // Boxia: telas nativas sobre o firmware XiaoZhi (relógio, clima, agenda, placar, valor, lista, texto,
-// contagem regressiva, aviso de compromisso e relógio de repouso com clima e agenda).
+// contagem regressiva, aviso de compromisso, relógio de repouso com clima e agenda, e um jogo).
 //
 // A ponte do Boxia envia {"type":"boxia","view":"...","data":{...}} e esta camada desenha o cartão
 // em tela cheia, por cima da interface original (lv_layer_top), sem alterar o LcdDisplay.
@@ -65,7 +65,7 @@ public:
 private:
     enum class View {
         kNone, kClock, kWeather, kAgenda, kLevel, kScore, kValue, kList, kText, kTimer, kAlarm, kAmbient,
-        kPowerOff, kReminder
+        kPowerOff, kReminder, kGame, kMenu
     };
 
     struct Alarm {
@@ -95,6 +95,7 @@ private:
     void BuildWeather(const cJSON* data);
     void BuildAgenda(const cJSON* data);
     void BuildLevel(const cJSON* data);
+    void BuildLevelCard(bool volume, int value);
     void BuildScore(const cJSON* data);
     void BuildValue(const cJSON* data);
     void BuildList(const cJSON* data);
@@ -128,17 +129,33 @@ private:
     lv_obj_t* BuildPhoto();
     void RefreshAmbient();
     void RebuildAmbient(bool animate);
-    bool BuildFace();
-    void BuildFaceFull(const std::vector<Event>& events, bool agenda, bool weather, time_t now);
-    void BuildFaceAgenda(const std::vector<Event>& events, time_t now);
+    bool BuildFace(const Alarm* timer);
+    void BuildFaceFull(const std::vector<Event>& events, bool agenda, bool weather, time_t now, const Alarm* timer);
+    void BuildFaceAgenda(const std::vector<Event>& events, time_t now, const Alarm* timer);
+    void BuildTimerLine(const Alarm& timer, int32_t y, bool centered);
     int32_t BuildEvent(const Event& event, time_t now, int32_t y, bool wrap_title);
     void BuildNoEvents(int32_t y);
     void CheckReminders(bool idle);
     void BuildReminder(const Event& event);
     std::string ClockStyle(const std::string& face, const std::string& background);
     void SaveClockStyle();
+    std::string Silent(int enabled);
+    lv_obj_t* SilentIcon(lv_obj_t* parent);
+    void ShowMenu();
+    static void OnMenuItem(lv_event_t* e);
+    static void RunMenuAction(void* arg);
     void OnAmbientGesture(lv_dir_t direction);
     static void OnScreenGesture(lv_event_t* e);
+    // Jogo de quebrar blocos (boxia_game.cc), só em placas com toque.
+    struct Game;
+    void StartGame();
+    void StopGame();
+    void GameNewRound(bool new_game);
+    void GameDraw();
+    void GameStep();
+    void OnGameTouch(lv_event_code_t code);
+    static void OnGameTimer(lv_timer_t* timer);
+    static void OnGameClose(lv_event_t* e);
     void ShowAmbient();
     void SetEditing(bool editing);
     void BuildEditing();
@@ -152,6 +169,7 @@ private:
     lv_color_t Accent() const;
     lv_color_t Background() const;
     const lv_font_t* TextFont() const;
+    const lv_font_t* IconFont() const;
     const lv_font_t* BigFont() const;
     const lv_font_t* NumberFont(const char* text, int32_t max_width, bool big = true) const;
     lv_color_t Trend(const char* trend) const;
@@ -174,6 +192,7 @@ private:
     int countdown_left_ = -1;  // segundos mostrados por último
     int32_t countdown_width_ = 0;
     bool countdown_big_ = true;
+    bool countdown_small_ = false;  // contagem numa linha do relógio de repouso, na fonte de texto
     bool level_is_volume_ = true;
     lv_timer_t* hide_timer_ = nullptr;
     lv_timer_t* tick_timer_ = nullptr;
@@ -182,6 +201,11 @@ private:
     std::atomic<bool> alert_{false};
     int idle_ms_ = 0;
     int home_ticks_ = 0;  // voltar ao relógio: conferências desde o gesto na tela do robô. 0: nenhum pedido
+    Game* game_ = nullptr;  // jogo aberto na tela
+    int menu_action_ = 0;           // item do menu que recebeu o toque, tratado logo depois do evento
+    bool home_after_hide_ = false;  // o cartão foi aberto pelo menu: ao fechar, a tela volta para o relógio
+    // Jogo pedido por voz: abre quando a conversa terminar. 0: nenhum pedido. Acima disso, conta as conferências.
+    std::atomic<int> game_pending_{0};
     int last_minute_ = -1;
 
     // Tema automático: escuro entre o pôr e o nascer do sol (minutos desde a meia-noite).
@@ -215,6 +239,8 @@ private:
     std::atomic<bool> ambient_dirty_{false};  // chegaram dados novos: o relógio de repouso é redesenhado
     int ambient_minute_ = -1;
     int chimes_left_ = 0;  // toques que faltam no aviso de compromisso
+    // Modo silencioso: o aviso de compromisso aparece sem tocar. Alarmes e timers tocam do mesmo jeito.
+    bool quiet_ = false;
     int chime_ticks_ = 0;
 
     // Aparência do relógio de repouso: mostrador e fundo, escolhidos por voz ou com o dedo.
