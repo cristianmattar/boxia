@@ -81,7 +81,7 @@ def main() -> None:
     # Código do Boxia, fonte dos números, idioma pt-BR e coleção de emojis grandes.
     patch(root, "main/CMakeLists.txt", [
         ('set(SOURCES "audio/audio_codec.cc"',
-         'set(SOURCES "boxia/boxia_ui.cc"\n            "boxia/font_boxia_numbers_60.c"\n            "boxia/font_boxia_numbers_40.c"\n            "audio/audio_codec.cc"'),
+         'set(SOURCES "boxia/boxia_ui.cc"\n            "boxia/boxia_game.cc"\n            "boxia/font_boxia_numbers_60.c"\n            "boxia/font_boxia_numbers_40.c"\n            "audio/audio_codec.cc"'),
         ('''    set(BOARD_DIR "spotpear/sp-esp32-s3-1.54-muma")
     set(BUILTIN_TEXT_FONT font_noto_sans_basic_16_4)
     set(BUILTIN_ICON_FONT font_material_symbols_16_4)
@@ -147,6 +147,38 @@ def main() -> None:
 }
 
 void Application::StartListening() {'''),
+    ])
+    # Porcentagem da bateria ao lado do ícone, na barra de status.
+    patch(root, "main/display/lvgl_display/lvgl_display.cc", [
+        ('''        if (battery_label_ != nullptr && battery_icon_ != icon) {
+            battery_icon_ = icon;
+            lv_label_set_text(battery_label_, battery_icon_);
+        }
+''',
+         '''        if (battery_label_ != nullptr && battery_icon_ != icon) {
+            battery_icon_ = icon;
+            lv_label_set_text(battery_label_, battery_icon_);
+        }
+        if (battery_label_ != nullptr) {
+            // Boxia: o ícone só dá uma ideia da carga. No lugar dele vai o número, na cor do tema.
+            // O ícone aparece apenas durante a carga, quando ele é o raio que avisa que está carregando.
+            // A fonte é herdada da tela: uma cópia do ponteiro ficaria inválida quando o tema recarrega.
+            static lv_obj_t* percent_label = nullptr;
+            static int shown_level = -1;
+            if (percent_label == nullptr) {
+                percent_label = lv_label_create(lv_obj_get_parent(battery_label_));
+                lv_obj_set_style_margin_left(percent_label, 4, 0);
+            }
+            if (lv_obj_has_flag(battery_label_, LV_OBJ_FLAG_HIDDEN) == charging) {
+                lv_obj_set_flag(battery_label_, LV_OBJ_FLAG_HIDDEN, !charging);
+            }
+            lv_obj_set_style_text_color(percent_label, lv_obj_get_style_text_color(battery_label_, LV_PART_MAIN), 0);
+            if (battery_level != shown_level) {
+                shown_level = battery_level;
+                lv_label_set_text_fmt(percent_label, "%d%%", battery_level);
+            }
+        }
+'''),
     ])
     patch(root, "main/application.h", [
         ('    void ToggleChatState();\n',

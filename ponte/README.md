@@ -38,7 +38,7 @@ ponte/
 ├── photo.py           Foto de fundo do relógio de repouso, convertida para a tela da placa
 ├── assistant/
 │   ├── persona.py     Instruções do assistente, as mesmas em todos os modos
-│   ├── tools.py       Ferramentas do modelo: hora, clima, cotação, agenda, alarmes, economia de bateria, aparência do relógio, pesquisa e controles da placa
+│   ├── tools.py       Ferramentas do modelo: hora, clima, cotação, agenda, alarmes, economia de bateria, aparência do relógio, modo silencioso, jogo, pesquisa e controles da placa
 │   ├── views.py       Cartões genéricos (valor, lista, texto e placar): validação dos dados para a tela
 │   ├── cards.py       Desenho dos cartões em imagem, para placas sem a tela nativa
 │   ├── quotes.py      Cotação de moedas e criptomoedas (AwesomeAPI, sem chave)

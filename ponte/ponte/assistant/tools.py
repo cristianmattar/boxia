@@ -41,7 +41,9 @@ from ..device import (
     ALARM_LIST,
     BRIGHTNESS,
     CLOCK_STYLE,
+    GAME,
     POWER_OFF,
+    SILENT,
     POWER_SAVING,
     STATUS,
     THEME,
@@ -249,6 +251,31 @@ _CLOCK: dict[str, Any] = {
             "fundo": {"type": "STRING", "enum": list(CLOCK_BACKGROUNDS)},
         },
     },
+}
+
+_SILENT: dict[str, Any] = {
+    "name": "modo_silencioso",
+    "description": "Liga ou desliga o modo silencioso do robô. No modo silencioso, o aviso de compromisso da "
+    "agenda aparece na tela sem tocar, e o relógio de repouso mostra um ícone de som desligado. Alarmes, timers "
+    "e lembretes continuam tocando, e a conversa continua com som. Sem o parâmetro, só informa se está ligado.",
+    "parameters": {
+        "type": "OBJECT",
+        "properties": {
+            "ativar": {"type": "BOOLEAN", "description": "Verdadeiro liga o modo silencioso; falso desliga."},
+        },
+    },
+}
+
+OPEN_GAME = "abrir_jogo"
+_GAME: dict[str, Any] = {
+    "name": OPEN_GAME,
+    "description": "Abre na tela do robô o jogo de quebrar blocos, que a pessoa joga com o dedo: a barra segue o "
+    "dedo e a bola quebra os blocos. Use só quando a pessoa pedir claramente esse jogo: o jogo da tela, o jogo "
+    "de blocos, o quebra-blocos, jogar com o dedo. Se ela só disser que quer jogar ou brincar, sem dizer de quê, "
+    "não abra: pergunte se ela quer um jogo de conversa (perguntas, charadas, adivinhação) ou o jogo de blocos "
+    "na tela. Jogos de conversa você mesmo conduz, sem esta ferramenta. O jogo da tela começa quando a conversa "
+    "termina, então despeça-se com uma frase curta, como 'Bom jogo!'.",
+    "parameters": {"type": "OBJECT", "properties": {}},
 }
 
 TURN_OFF = "desligar_robo"
@@ -507,6 +534,15 @@ class Tools:
         return self._device_has(CLOCK_STYLE)
 
     @property
+    def has_silent(self) -> bool:
+        return self._device_has(SILENT)
+
+    @property
+    def has_game(self) -> bool:
+        """O jogo existe só em placas com toque, que anunciam a ferramenta."""
+        return self._device_has(GAME)
+
+    @property
     def has_search(self) -> bool:
         return self._search is not None
 
@@ -532,6 +568,10 @@ class Tools:
             result.append(_TURN_OFF)
         if self.has_clock_style:
             result.append(_CLOCK)
+        if self.has_silent:
+            result.append(_SILENT)
+        if self.has_game:
+            result.append(_GAME)
         if self._search is not None:
             result.append(_SEARCH)
         return result
@@ -570,6 +610,17 @@ class Tools:
                 return await self._turn_off_call(args)
             if name == "estilo_do_relogio" and self.has_clock_style:
                 return await self._clock_call(args)
+            if name == "modo_silencioso" and self.has_silent:
+                return await self._silent_call(args)
+            if name == OPEN_GAME and self.has_game:
+                assert self._device is not None
+                await self._device.call(GAME)
+                return {
+                    "ok": True,
+                    "observacao": "O jogo abre na tela assim que a conversa terminar. Para sair dele, a pessoa "
+                    "toca no X no alto da tela ou chama o robô. Ele também abre sem voz: segurar o dedo no relógio "
+                    "de repouso até aparecer o menu e tocar em Jogo.",
+                }
             if name == "pesquisar_na_internet" and self._search is not None:
                 return await self._search_call(str(args.get("pergunta") or ""))
             for tool_name, mcp, _ in _DEVICE:
@@ -751,6 +802,36 @@ class Tools:
             "que ele volta pelo botão da placa.",
         }
 
+    # Modo silencioso
+
+    async def _silent_call(self, args: dict[str, Any]) -> dict[str, Any]:
+        assert self._device is not None
+        wanted = args.get("ativar")
+        if wanted is None or wanted == "":
+            enabled = -1  # só consulta
+        else:
+            enabled = int(wanted is True or str(wanted).strip().lower() in ("true", "sim", "1"))
+        saved = await self._device.call(SILENT, {"enabled": enabled})
+        if not isinstance(saved, dict) or not isinstance(saved.get("silent"), bool):
+            return {"erro": "A placa não informou se o modo silencioso está ligado."}
+        silent = saved["silent"]
+        result: dict[str, Any] = {
+            "ok": True,
+            "silencioso": silent,
+            "efeito": (
+                "Os avisos de compromisso aparecem na tela sem tocar, e o relógio de repouso mostra o ícone de som "
+                "desligado. Alarmes, timers e lembretes continuam tocando."
+                if silent
+                else "Os avisos de compromisso voltam a tocar."
+            ),
+        }
+        if saved.get("touch") is True:  # numa placa sem toque, o robô não ensina um gesto que ela não tem
+            result["pelo_toque"] = (
+                "Também dá para trocar com o dedo: segurar o relógio de repouso até aparecer o menu e tocar em "
+                "Silencioso."
+            )
+        return result
+
     # Relógio de repouso
 
     async def _clock_call(self, args: dict[str, Any]) -> dict[str, Any]:
@@ -772,6 +853,12 @@ class Tools:
                 "cerca de meio minuto depois do fim da conversa. Se a foto não aparecer, falta colocar um arquivo "
                 "chamado fundo (JPG, PNG ou WebP) na pasta fotos da ponte. Até lá o relógio usa as cores do tema."
             )
+        if saved.get("touch") is True:  # numa placa sem toque, o robô não ensina um gesto que ela não tem
+            result["pelo_toque"] = (
+                "Também dá para trocar com o dedo: segurar o relógio de repouso até aparecer o menu, tocar em "
+                "Aparência, arrastar para os lados (mostrador) ou para cima e para baixo (fundo) e tocar para "
+                "concluir."
+            )
         return {
             **result,
             "ok": True,
@@ -780,9 +867,7 @@ class Tools:
             "mostradores": list(CLOCK_FACES),
             "fundos": list(CLOCK_BACKGROUNDS),
             "observacao": "A prévia aparece na tela por alguns segundos. O relógio de repouso volta quando o robô "
-            "fica parado. Em placas com toque também dá para trocar com o dedo: segurar o relógio de repouso até "
-            "aparecer a moldura, arrastar para os lados (mostrador) ou para cima e para baixo (fundo) e tocar "
-            "para concluir.",
+            "fica parado.",
         }
 
     # Cotação

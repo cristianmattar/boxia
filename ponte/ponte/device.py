@@ -35,6 +35,8 @@ POWER_SAVING = "self.boxia.power.saving"
 POWER_OFF = "self.boxia.power.off"
 # Aparência do relógio de repouso do firmware Boxia: mostrador e fundo.
 CLOCK_STYLE = "self.boxia.clock.style"
+SILENT = "self.boxia.silent"
+GAME = "self.boxia.game.start"
 
 # Ferramentas padrão do firmware XiaoZhi, assumidas enquanto a placa ainda não respondeu à lista.
 # Chamar uma que a placa não tenha só devolve erro, e o modelo explica à pessoa.

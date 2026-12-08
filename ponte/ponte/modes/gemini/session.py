@@ -33,7 +33,7 @@ from ...assistant.memory import Memory
 from ...assistant.persona import build_prompt
 from ...assistant.search import Search
 from ...assistant import cards
-from ...assistant.tools import END_CONVERSATION, TURN_OFF, Render, Tools
+from ...assistant.tools import END_CONVERSATION, OPEN_GAME, TURN_OFF, Render, Tools
 from ...audio import FRAME_MS, IN_RATE, OUT_FRAME_SAMPLES, OUT_RATE, OpusDecoder, OpusEncoder
 from ...config import Config
 from ...device import PREVIEW_IMAGE, THEME, DeviceTools
@@ -122,6 +122,8 @@ def live_config(
             alarms=assistant_tools.has_alarms,
             power=assistant_tools.has_power_saving,
             clock_style=assistant_tools.has_clock_style,
+            silent=assistant_tools.has_silent,
+            game=assistant_tools.has_game,
             memory=memory,
             owner=cfg.owner_name,
         ),
@@ -491,6 +493,8 @@ class GeminiSession:
                 continue
             result = await self._tools.call(name, dict(call.args or {}))
             log.info("[%s] ferramenta %s(%s) -> %s", self._device, name, call.args or "", _summary(name, result))
+            if name == OPEN_GAME and result.get("ok") is True:
+                self._end_after_turn = True  # o jogo abre quando a conversa terminar
             if name == TURN_OFF:
                 if result.get("ok") is True:
                     self._end_after_turn = True  # a placa desliga quando a despedida terminar

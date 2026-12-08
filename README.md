@@ -33,10 +33,12 @@ O Boxia troca esse servidor por um seu, a **ponte**. A placa continua a mesma. O
 | "Me lembra de tirar o bolo em 20 minutos" | Marca o timer na placa, mostra a contagem regressiva na tela e toca na hora (firmware Boxia) |
 | "Me acorda às 7h de segunda a sexta" | Cria um alarme que se repete nos dias escolhidos |
 | Nada: ele avisa sozinho | Dez minutos antes de um compromisso da agenda, toca e mostra o compromisso na tela (firmware Boxia) |
+| "Ativa o modo silencioso" | Os avisos de compromisso passam a aparecer sem tocar, e o relógio mostra o ícone de som desligado (firmware Boxia) |
 | "Coloca o fundo retrowave no relógio", "mostrador de agenda" | Troca a aparência do relógio de repouso, que mostra a hora, o clima e o próximo compromisso (firmware Boxia) |
 | "Quanto está o dólar?", "quanto é 100 euros em reais?" | Consulta a cotação de agora e mostra o valor em destaque, com a variação do dia |
 | "Quanto foi o jogo do Brasil?" | Pesquisa na internet, responde e mostra o placar na tela |
 | "Quais as notícias de hoje?", "como está a tabela do Brasileirão?" | Pesquisa na internet, responde e mostra uma lista que você rola com o dedo |
+| "Abre o jogo de blocos" | Abre um jogo de quebrar blocos na tela, para jogar com o dedo (firmware Boxia, placas com toque) |
 | "Conta uma história", "me conta uma piada" | Conversa, brinca e puxa assunto, como um companheiro de mesa |
 | "Você é demais!" | O rosto reage, e a resposta vem com carinho |
 | "Tchau!" | Despede-se e para de ouvir |
@@ -99,9 +101,13 @@ O firmware oficial mostra os cartões pequenos e por pouco tempo, e o toque só 
 
 - Cartões nativos em tela cheia, nas cores do tema.
 - Agenda que rola com o dedo.
-- Relógio de repouso quando o robô está parado, com o clima e o próximo compromisso. São três mostradores e sete fundos, que você troca por voz ou segurando o dedo na tela. Um dos fundos é uma [foto sua](docs/foto-de-fundo.md).
+- Relógio de repouso quando o robô está parado, com o clima e o próximo compromisso. São três mostradores e sete fundos, que você troca por voz ou pelo menu do relógio. Um dos fundos é uma [foto sua](docs/foto-de-fundo.md).
 - Atalho para o relógio: arrastar o dedo na tela do robô encerra a conversa e volta para o relógio na hora.
+- Menu no relógio: segurar o dedo nele abre o jogo, o modo silencioso, a aparência, o volume e o brilho.
+- Porcentagem da bateria na barra de status, no lugar do ícone. Durante a carga, um raio aparece ao lado do número.
 - Aviso de compromisso: a placa toca e mostra o compromisso da agenda minutos antes de ele começar, mesmo sem conversa.
+- Modo silencioso: o aviso de compromisso aparece sem tocar, com um ícone no relógio. Alarmes e timers continuam tocando.
+- Jogo de quebrar blocos, para jogar com o dedo.
 - Alarmes, timers e lembretes guardados na placa, inclusive os que se repetem na semana. Tocam mesmo com a ponte desligada.
 - Cartão de placar para jogos e cartões de valor, lista e texto para cotações e resultados de pesquisa.
 - Contagem regressiva do timer na tela, também junto do relógio de repouso.

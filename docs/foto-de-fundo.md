@@ -13,7 +13,7 @@ Com o [firmware Boxia](../firmware/README.md), o relógio de repouso aceita uma 
 2. **Salve com o nome `fundo`** na pasta `ponte/fotos`, por exemplo `ponte/fotos/fundo.jpg`. As extensões aceitas são `.jpg`, `.jpeg`, `.png` e `.webp`. Só um arquivo é usado: se houver mais de um, vale o primeiro nessa ordem.
 3. **Na primeira vez, recrie o container** para ele enxergar a pasta: na pasta `ponte`, rode `docker compose up -d`. Nas próximas trocas de foto isso não é necessário. Quem roda a ponte sem Docker não precisa reiniciar nada.
 4. **Espere a placa buscar a foto.** Ela consulta a ponte a cada 10 minutos, fora das conversas. Para não esperar, desligue e ligue a placa: a foto chega cerca de meio minuto depois.
-5. **Escolha o fundo.** Diga "coloca a foto no fundo do relógio". Ou segure o dedo no relógio de repouso até aparecer a moldura, arraste para cima ou para baixo até aparecer **Fundo: Foto** e toque para concluir.
+5. **Escolha o fundo.** Diga "coloca a foto no fundo do relógio". Ou segure o dedo no relógio de repouso para abrir o menu, toque em **Aparência**, arraste para cima ou para baixo até aparecer **Fundo: Foto** e toque para concluir.
 
 Para trocar a foto, substitua o arquivo. A placa percebe a mudança na próxima consulta. Para tirar a foto, apague o arquivo: o relógio volta para as cores do tema até você escolher outro fundo.
 
@@ -43,7 +43,7 @@ A ponte informa à placa, junto dos dados da tela de repouso, uma identificaçã
 
 | Sintoma | Causa provável | O que fazer |
 |---|---|---|
-| O fundo **Foto** não aparece ao arrastar | A placa ainda não recebeu a foto | Esperar a próxima consulta (até 10 minutos) ou desligar e ligar a placa |
+| O fundo **Foto** não aparece ao arrastar na edição da aparência | A placa ainda não recebeu a foto | Esperar a próxima consulta (até 10 minutos) ou desligar e ligar a placa |
 | O robô diz que a placa ainda não tem a foto | O arquivo não está na pasta, tem outro nome ou o container não enxerga a pasta | Conferir `ponte/fotos/fundo.jpg` e rodar `docker compose up -d` na pasta `ponte` |
 | O log da ponte diz que a foto não pôde ser lida | O arquivo não é uma imagem válida | Salvar de novo em JPG ou PNG |
 | O log da ponte não mostra `Foto de fundo ... preparada` | A placa não pediu a foto: firmware antigo ou ponte inalcançável | Gravar o firmware Boxia atual e conferir a conexão da placa |
