@@ -12,6 +12,8 @@ services:
     volumes:
       # Modelos do Whisper baixados na primeira partida. Ficam no volume para não baixar de novo.
       - modelos:/home/ponte/.cache
+      # Foto de fundo do relógio de repouso (firmware Boxia): fotos/fundo.jpg. Veja docs/foto-de-fundo.md.
+      - ./fotos:/app/fotos:ro
     restart: unless-stopped
     # Menos privilégios dentro do container e log com tamanho limitado, para não encher o disco.
     security_opt:

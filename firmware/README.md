@@ -10,7 +10,10 @@ Uma derivação pequena do [XiaoZhi ESP32](https://github.com/78/xiaozhi-esp32) 
 | A agenda não rola | **Agenda rolável com o dedo**, com inércia e efeito elástico |
 | O toque só inicia ou para a conversa | Tocar num cartão o dispensa; fora dos cartões, o toque continua iniciando a conversa |
 | Rosto de 32 px | **Rosto de 128 px** e ícones de clima no mesmo estilo |
-| Tela parada quando ocioso | **Relógio de repouso** depois de 20 segundos sem conversa; tocar nele acorda o robô |
+| Tela parada quando ocioso | **Relógio de repouso** depois de 20 segundos sem conversa, com o clima e o próximo compromisso; tocar nele acorda o robô |
+| Para sair da tela do robô, só esperando | **Atalho para o relógio**: arrastar o dedo na tela do robô encerra a conversa e mostra o relógio na hora |
+| Uma aparência só | **Três mostradores e sete fundos** para o relógio de repouso, trocados por voz ou segurando o dedo na tela. Um dos fundos é uma [foto sua](../docs/foto-de-fundo.md) |
+| Sem aviso da agenda | **Aviso de compromisso**: a placa toca e mostra o compromisso minutos antes de ele começar, mesmo sem conversa |
 | Sem cartão de jogo | **Placar** em tela cheia, com os times e a situação da partida |
 | Sem cartões para outros assuntos | Três cartões genéricos: **valor** (número em destaque com variação, para cotações e conversões), **lista** rolável e **texto** |
 | Sem alarmes | **Alarmes, timers e lembretes** (também os que se repetem na semana) guardados na placa: tocam e aparecem na tela mesmo com a ponte desligada |
@@ -139,6 +142,57 @@ Os alarmes ficam na memória da placa e são conferidos pelo relógio dela. A po
 Com `timer` verdadeiro, o alarme é um timer: a contagem regressiva aparece na tela quando a ponte envia a tela `timer` e, com o robô parado, divide a tela com o relógio de repouso até o tempo acabar. Um alarme que se repete nunca é timer.
 
 Na hora marcada a placa acende a tela, mostra o lembrete e toca por até um minuto. O toque não depende do volume da conversa: começa em pelo menos 70% e sobe até 100% em poucos segundos. Quando o alarme para, o volume anterior volta. Tocar na tela ou chamar o robô para o alarme. Se a placa estiver no meio de uma conversa, o alarme espera ela terminar. Enquanto houver alarme marcado, a placa não desliga sozinha para economizar bateria.
+
+## Relógio de repouso
+
+Depois de 20 segundos sem conversa, a placa mostra o relógio de repouso. Para ele ser útil de relance, a placa busca na ponte, a cada 10 minutos e fora das conversas, os próximos compromissos e o clima:
+
+```
+GET /boxia/v1/ambient
+Device-Id: <MAC da placa>
+Authorization: Bearer <token do WebSocket>
+```
+
+```json
+{"agenda": true, "events": [{"in": 1520, "time": "14:30", "title": "Reunião"}], "remind_s": 600, "weather": {"temp": 23, "desc": "Garoa fraca", "icon": "w_rain"}, "photo": "18a3f0c2-1f4a0", "next_s": 600}
+```
+
+O endereço é o mesmo do WebSocket, com `http` no lugar de `ws`, e a placa se identifica da mesma forma. `in` são os segundos até o compromisso começar: a placa soma ao próprio relógio. `events` e `weather` só vêm quando a consulta deu certo; sem a chave, a placa mantém o que já tinha. `next_s` diz em quantos segundos buscar de novo. Um servidor que responde 404 não é a ponte do Boxia: a placa volta a tentar só uma vez por hora e o relógio fica só com a hora e a data.
+
+Para não esperar os 20 segundos, arraste o dedo na tela do robô, em qualquer direção: a conversa em andamento é encerrada e o relógio aparece na hora. Um toque no relógio chama o robô de volta.
+
+### Mostradores e fundos
+
+| Mostrador | O que mostra |
+|---|---|
+| `completo` | No alto, a data e o clima; no meio, a hora; embaixo, o próximo compromisso |
+| `simples` | Só a hora e a data |
+| `agenda` | A hora menor no alto e os próximos compromissos |
+
+Os fundos são `tema` (as cores do tema claro ou escuro), `noite`, `aurora`, `por_do_sol`, `floresta`, `retrowave` e `foto`. Sem agenda e sem clima, os mostradores completo e de agenda mostram o relógio simples.
+
+Há dois jeitos de trocar, e a escolha fica guardada na placa:
+
+- **Por voz:** "coloca o fundo retrowave no relógio", "quero o mostrador de agenda". A prévia aparece por alguns segundos.
+- **Pelo toque:** segure o dedo no relógio de repouso até aparecer a moldura. Arraste para os lados para trocar o mostrador e para cima ou para baixo para trocar o fundo. Um toque conclui, e a edição parada por 8 segundos termina sozinha. Sem segurar antes, arrastar não muda nada, para um esbarrão na tela não trocar a aparência.
+
+| Ferramenta | Parâmetros | Retorno |
+|---|---|---|
+| `self.boxia.clock.style` | `face` e `background`, os dois opcionais. Vazio mantém o atual | JSON com `face` e `background` em vigor e `photo`, verdadeiro quando a foto de fundo está na placa |
+
+### Foto de fundo
+
+Quando a resposta acima traz `photo`, a ponte tem uma foto de fundo, e a placa a busca sempre que esse valor muda:
+
+```
+GET /boxia/v1/photo?w=240&h=240
+```
+
+A resposta são os pixels prontos para desenhar, sem cabeçalho: largura × altura pixels RGB565, dois bytes cada (o menos significativo primeiro), linha a linha. A ponte corta a imagem pelo centro para o tamanho pedido, então qualquer tela de 32 a 480 pixels de lado é atendida. A foto fica na memória externa (PSRAM) e é buscada de novo a cada vez que a placa liga. Sobre a foto, a placa desenha uma sombra para o texto continuar legível, e o mostrador simples sobe para o alto da tela, deixando a parte de baixo livre para o assunto da foto. Com o fundo `foto` escolhido e sem foto na placa, valem as cores do tema. O passo a passo para a pessoa está em [Foto de fundo](../docs/foto-de-fundo.md).
+
+### Aviso de compromisso
+
+A placa guarda os horários que recebeu. Quando faltam `remind_s` segundos para um compromisso (10 minutos por padrão, `AGENDA_AVISO_MIN` na ponte), ela acende a tela, mostra o compromisso por um minuto e toca três vezes, no volume da conversa. Como os horários ficam na placa, o aviso sai mesmo que a ponte caia depois. Durante uma conversa o aviso espera ela terminar; se o compromisso já tiver começado há mais de um minuto, é descartado. Tocar na tela fecha o aviso. Ficam de fora os compromissos de dia inteiro, os cancelados e os que você recusou. Com `remind_s` igual a 0 não há aviso.
 
 ## Economia de bateria
 

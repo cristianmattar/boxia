@@ -73,6 +73,15 @@ def sem_rede(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def pasta_de_fotos(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """Nenhum teste lê a foto de fundo do desenvolvedor: a pasta de fotos é uma temporária, vazia."""
+    pasta = tmp_path / "fotos"
+    pasta.mkdir()
+    monkeypatch.setattr(Config, "photos_dir", property(lambda _: pasta))
+    return pasta
+
+
+@pytest.fixture(autouse=True)
 def memoria_de_placas_vazia() -> Iterator[None]:
     """A memória de ferramentas por placa é global: começa e termina vazia em cada teste."""
     device_module._KNOWN.clear()

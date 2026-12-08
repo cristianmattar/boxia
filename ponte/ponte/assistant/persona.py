@@ -61,6 +61,7 @@ def build_prompt(
     alarms: bool = False,
     search_tool: bool = False,
     power: bool = False,
+    clock_style: bool = False,
 ) -> str:
     """Monta as instruções.
 
@@ -118,6 +119,8 @@ def build_prompt(
             "ajustar a economia de bateria (quando a tela escurece e quando você desliga sozinho) e se desligar "
             "quando pedirem"
         )
+    if clock_style:
+        abilities.append("trocar o mostrador e o fundo do relógio de repouso")
     if search:
         abilities.append("pesquisar na internet")
     limits = ["tocar música", "enviar mensagens", "controlar outros aparelhos"]

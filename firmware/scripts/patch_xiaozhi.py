@@ -136,6 +136,23 @@ def main() -> None:
                 cJSON_Delete(copy);
             });
         } else if (strcmp(type->valuestring, "alert") == 0) {'''),
+        # Encerrar a conversa em qualquer ponto dela, para o gesto de voltar ao relógio.
+        ('void Application::StartListening() {',
+         '''void Application::EndChat() {
+    Schedule([this]() {
+        if (protocol_ && protocol_->IsAudioChannelOpened()) {
+            protocol_->CloseAudioChannel();
+        }
+    });
+}
+
+void Application::StartListening() {'''),
+    ])
+    patch(root, "main/application.h", [
+        ('    void ToggleChatState();\n',
+         '    void ToggleChatState();\n\n'
+         '    // Boxia: encerra a conversa, esteja a placa ouvindo ou falando. Pode ser chamado de qualquer tarefa.\n'
+         '    void EndChat();\n'),
     ])
 
     # A ponte descobre pelo hello que a placa tem as telas do Boxia, e em qual versão. A versão sobe

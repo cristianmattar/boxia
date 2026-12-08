@@ -1,5 +1,5 @@
 // Boxia: telas nativas sobre o firmware XiaoZhi (relógio, clima, agenda, placar, valor, lista, texto,
-// contagem regressiva e relógio de repouso).
+// contagem regressiva, aviso de compromisso e relógio de repouso com clima e agenda).
 //
 // A ponte do Boxia envia {"type":"boxia","view":"...","data":{...}} e esta camada desenha o cartão
 // em tela cheia, por cima da interface original (lv_layer_top), sem alterar o LcdDisplay.
@@ -7,6 +7,8 @@
 #pragma once
 
 #include <cJSON.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 #include <lvgl.h>
 
 #include <atomic>
@@ -63,7 +65,7 @@ public:
 private:
     enum class View {
         kNone, kClock, kWeather, kAgenda, kLevel, kScore, kValue, kList, kText, kTimer, kAlarm, kAmbient,
-        kPowerOff
+        kPowerOff, kReminder
     };
 
     struct Alarm {
@@ -73,6 +75,17 @@ private:
         int days = 0;  // bits 0 a 6: segunda a domingo. 0: toca uma vez só
         bool timer = false;  // timer: a contagem regressiva aparece na tela
     };
+
+    // Próximo compromisso da agenda, vindo da ponte. `at` está no relógio da placa.
+    struct Event {
+        time_t at = 0;
+        std::string time;  // "14:30", já no fuso da pessoa
+        std::string title;
+        bool notified = false;  // o aviso deste compromisso já apareceu
+    };
+
+    // Cores de um fundo em degradê do relógio de repouso.
+    struct Palette;
 
     BoxiaUi() = default;
     void EnsureRoot();
@@ -108,6 +121,28 @@ private:
     void ApplyPowerSaving();
     void CheckPowerOff(bool idle);
     void BuildPowerOff();
+    static void AmbientTask(void* arg);
+    int FetchAmbient();
+    void ApplyAmbient(const cJSON* data);
+    bool FetchPhoto(const std::string& base, const std::string& token, const std::string& version);
+    lv_obj_t* BuildPhoto();
+    void RefreshAmbient();
+    void RebuildAmbient(bool animate);
+    bool BuildFace();
+    void BuildFaceFull(const std::vector<Event>& events, bool agenda, bool weather, time_t now);
+    void BuildFaceAgenda(const std::vector<Event>& events, time_t now);
+    int32_t BuildEvent(const Event& event, time_t now, int32_t y, bool wrap_title);
+    void BuildNoEvents(int32_t y);
+    void CheckReminders(bool idle);
+    void BuildReminder(const Event& event);
+    std::string ClockStyle(const std::string& face, const std::string& background);
+    void SaveClockStyle();
+    void OnAmbientGesture(lv_dir_t direction);
+    static void OnScreenGesture(lv_event_t* e);
+    void ShowAmbient();
+    void SetEditing(bool editing);
+    void BuildEditing();
+    void ApplyBackground();
     void CheckTheme();
     void Clear();
     void Tick();
@@ -146,6 +181,7 @@ private:
     bool visible_ = false;
     std::atomic<bool> alert_{false};
     int idle_ms_ = 0;
+    int home_ticks_ = 0;  // voltar ao relógio: conferências desde o gesto na tela do robô. 0: nenhum pedido
     int last_minute_ = -1;
 
     // Tema automático: escuro entre o pôr e o nascer do sol (minutos desde a meia-noite).
@@ -165,6 +201,40 @@ private:
     // Economia de bateria, só com a placa fora do carregador. 0 significa nunca.
     int dim_seconds_ = 60;  // parada por esse tempo, a tela escurece
     int off_minutes_ = 0;   // parada por esse tempo, a placa se desliga
+
+    // Tela de repouso: compromissos e clima que a placa busca na ponte de tempos em tempos.
+    std::mutex ambient_mutex_;
+    std::vector<Event> events_;
+    bool agenda_ = false;  // a ponte tem uma agenda configurada
+    bool has_weather_ = false;
+    int weather_temp_ = 0;
+    std::string weather_desc_;
+    std::string weather_icon_;
+    time_t weather_at_ = 0;  // quando o clima chegou: velho demais, sai da tela
+    int remind_s_ = 600;     // aviso antes de cada compromisso. 0: sem aviso
+    std::atomic<bool> ambient_dirty_{false};  // chegaram dados novos: o relógio de repouso é redesenhado
+    int ambient_minute_ = -1;
+    int chimes_left_ = 0;  // toques que faltam no aviso de compromisso
+    int chime_ticks_ = 0;
+
+    // Aparência do relógio de repouso: mostrador e fundo, escolhidos por voz ou com o dedo.
+    int face_ = 0;
+    int background_ = 0;
+    // Edição pelo toque: segurar o dedo no relógio de repouso entra nela, e só então arrastar troca
+    // a aparência. Assim um esbarrão na tela não muda nada.
+    bool editing_ = false;
+    int edit_ticks_ = 0;     // conferências desde o último gesto: parada, a edição termina sozinha
+    std::string edit_hint_;  // texto do aviso na base da tela durante a edição
+    const Palette* palette_ = nullptr;  // fundo em degradê do cartão na tela. nullptr: cores do tema
+    bool date_short_ = false;  // a data do relógio leva o dia da semana abreviado, numa linha só
+
+    // Fundo de foto: a imagem vem da ponte já no tamanho da tela (RGB565) e fica na memória externa.
+    // Só a tarefa da tela de repouso escreve aqui, com a tela travada; o desenho lê na tarefa do LVGL.
+    TaskHandle_t ambient_task_ = nullptr;
+    uint8_t* photo_data_ = nullptr;
+    lv_image_dsc_t photo_dsc_ = {};
+    bool photo_ready_ = false;
+    std::string photo_version_;  // identificação da foto que está na memória
 
     // Desligar por voz. 0: nenhum pedido. Acima disso, conta as conferências desde o pedido.
     std::atomic<int> power_off_ticks_{0};

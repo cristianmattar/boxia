@@ -9,3 +9,6 @@ vozes/*.bin
 .sessao-claude/
 gravacoes/
 ponte.egg-info/
+# Foto de fundo do relógio: é pessoal, não vai para o repositório.
+fotos/*
+!fotos/.gitkeep

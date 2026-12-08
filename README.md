@@ -32,6 +32,8 @@ O Boxia troca esse servidor por um seu, a **ponte**. A placa continua a mesma. O
 | "Desliga o robô" | Desliga a placa. Se houver alarme marcado, avisa antes (firmware Boxia) |
 | "Me lembra de tirar o bolo em 20 minutos" | Marca o timer na placa, mostra a contagem regressiva na tela e toca na hora (firmware Boxia) |
 | "Me acorda às 7h de segunda a sexta" | Cria um alarme que se repete nos dias escolhidos |
+| Nada: ele avisa sozinho | Dez minutos antes de um compromisso da agenda, toca e mostra o compromisso na tela (firmware Boxia) |
+| "Coloca o fundo retrowave no relógio", "mostrador de agenda" | Troca a aparência do relógio de repouso, que mostra a hora, o clima e o próximo compromisso (firmware Boxia) |
 | "Quanto está o dólar?", "quanto é 100 euros em reais?" | Consulta a cotação de agora e mostra o valor em destaque, com a variação do dia |
 | "Quanto foi o jogo do Brasil?" | Pesquisa na internet, responde e mostra o placar na tela |
 | "Quais as notícias de hoje?", "como está a tabela do Brasileirão?" | Pesquisa na internet, responde e mostra uma lista que você rola com o dedo |
@@ -97,7 +99,9 @@ O firmware oficial mostra os cartões pequenos e por pouco tempo, e o toque só 
 
 - Cartões nativos em tela cheia, nas cores do tema.
 - Agenda que rola com o dedo.
-- Relógio de repouso quando o robô está parado.
+- Relógio de repouso quando o robô está parado, com o clima e o próximo compromisso. São três mostradores e sete fundos, que você troca por voz ou segurando o dedo na tela. Um dos fundos é uma [foto sua](docs/foto-de-fundo.md).
+- Atalho para o relógio: arrastar o dedo na tela do robô encerra a conversa e volta para o relógio na hora.
+- Aviso de compromisso: a placa toca e mostra o compromisso da agenda minutos antes de ele começar, mesmo sem conversa.
 - Alarmes, timers e lembretes guardados na placa, inclusive os que se repetem na semana. Tocam mesmo com a ponte desligada.
 - Cartão de placar para jogos e cartões de valor, lista e texto para cotações e resultados de pesquisa.
 - Contagem regressiva do timer na tela, também junto do relógio de repouso.
@@ -117,6 +121,7 @@ A gravação faz backup completo da placa antes e preserva o Wi-Fi e a configura
 | [Fase 3: Docker e VPS](docs/fase-3-vps.md) | Container, HTTPS, segurança e deploy numa VPS |
 | [Modo Gemini Live](docs/modo-gemini-live.md) | Chave grátis, vozes, ferramentas, agenda e diagnóstico |
 | [Firmware Boxia](firmware/README.md) | Telas nativas, compilação, gravação e protocolo |
+| [Foto de fundo](docs/foto-de-fundo.md) | Como colocar uma foto sua no relógio de repouso |
 | [Código da ponte](ponte/README.md) | Organização do código e testes, para quem quer contribuir |
 
 ## Estrutura do repositório

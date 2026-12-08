@@ -34,9 +34,11 @@ ponte/
 ├── audio.py           Opus da placa, detecção de fim de fala e medidor do microfone
 ├── device.py          Cliente MCP da placa: lista e chama as ferramentas dela (volume, tela...)
 ├── images.py          Cartões temporários que a placa baixa para mostrar na tela
+├── ambient.py         Dados da tela de repouso (firmware Boxia): próximos compromissos e clima
+├── photo.py           Foto de fundo do relógio de repouso, convertida para a tela da placa
 ├── assistant/
 │   ├── persona.py     Instruções do assistente, as mesmas em todos os modos
-│   ├── tools.py       Ferramentas do modelo: hora, clima, cotação, agenda, alarmes, economia de bateria, pesquisa e controles da placa
+│   ├── tools.py       Ferramentas do modelo: hora, clima, cotação, agenda, alarmes, economia de bateria, aparência do relógio, pesquisa e controles da placa
 │   ├── views.py       Cartões genéricos (valor, lista, texto e placar): validação dos dados para a tela
 │   ├── cards.py       Desenho dos cartões em imagem, para placas sem a tela nativa
 │   ├── quotes.py      Cotação de moedas e criptomoedas (AwesomeAPI, sem chave)
@@ -59,6 +61,7 @@ ponte/
 | `docker-compose.yml` | Teste local |
 | `docker-compose.vps.yml` | Acréscimo para a VPS: HTTPS com o Caddy |
 | `deploy/Caddyfile` | Proxy HTTPS que encaminha só os caminhos da placa |
+| `fotos/` | Foto de fundo do relógio de repouso (`fundo.jpg`). O conteúdo não vai para o repositório. Veja [Foto de fundo](../docs/foto-de-fundo.md) |
 
 ### Adicionar um modo
 

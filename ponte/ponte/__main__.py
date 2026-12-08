@@ -44,13 +44,16 @@ def main() -> None:
 
     from aiohttp import web
 
+    from .ambient import Ambient
+    from .assistant.calendar import Calendar
     from .config import load_config
     from .modes import load_mode
     from .server import build_app
 
     cfg = load_config()
     log.info("Ponte %s", __version__)
-    mode = load_mode(cfg)
+    calendar = Calendar(list(cfg.agenda_urls), cfg.timezone) if cfg.agenda_urls else None
+    mode = load_mode(cfg, calendar)
     log.info("Modo: %s", mode.description)
     if cfg.secret:
         log.info("Acesso protegido por segredo na URL de OTA e por token no WebSocket.")
@@ -62,7 +65,7 @@ def main() -> None:
     if cfg.allowed_devices:
         log.info("Placas permitidas: %s", ", ".join(sorted(cfg.allowed_devices)))
     log.info("URL de OTA para configurar na placa: %s", cfg.ota_url)
-    web.run_app(build_app(cfg, mode), host="0.0.0.0", port=cfg.port, print=None)
+    web.run_app(build_app(cfg, mode, Ambient(cfg, calendar)), host="0.0.0.0", port=cfg.port, print=None)
 
 
 if __name__ == "__main__":

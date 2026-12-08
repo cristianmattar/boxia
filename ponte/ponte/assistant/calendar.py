@@ -104,6 +104,39 @@ class Calendar:
         # Expandir recorrências é trabalho de CPU: fora do loop, para não travar o áudio.
         return title, await asyncio.to_thread(self._collect, calendars, begin, end, days > 1)
 
+    async def upcoming(self, hours: int, limit: int) -> list[tuple[datetime, str]]:
+        """Próximos compromissos com horário, que ainda não começaram: (início, título), em ordem.
+
+        Ficam de fora os de dia todo, os cancelados e os que o dono da agenda recusou.
+        """
+        now = datetime.now(self._tz)
+        calendars = await self._calendars()
+        return await asyncio.to_thread(self._upcoming, calendars, now, now + timedelta(hours=hours), limit)
+
+    def _upcoming(self, calendars: list[Any], now: datetime, end: datetime, limit: int) -> list[tuple[datetime, str]]:
+        found: set[tuple[datetime, str]] = set()  # o mesmo compromisso pode estar em duas agendas
+        for cal in calendars:
+            for event in recurring_ical_events.of(cal).between(now, end):
+                raw = event.get("DTSTART").dt
+                if not isinstance(raw, datetime):
+                    continue  # dia todo: não tem hora para avisar
+                when = raw.astimezone(self._tz) if raw.tzinfo else raw.replace(tzinfo=self._tz)
+                if when <= now or when > end or self._skipped(event):
+                    continue
+                found.add((when, _clean(event.get("SUMMARY", "Sem título")) or "Sem título"))
+        return sorted(found)[:limit]
+
+    def _skipped(self, event: Any) -> bool:
+        """Compromisso cancelado, ou que o dono da agenda recusou."""
+        if str(event.get("STATUS", "")).upper() == "CANCELLED":
+            return True
+        raw = event.get("ATTENDEE")
+        for address in [] if raw is None else raw if isinstance(raw, list) else [raw]:
+            declined = str(getattr(address, "params", {}).get("PARTSTAT", "")).upper() == "DECLINED"
+            if declined and str(address).lower().removeprefix("mailto:") in self._owners:
+                return True
+        return False
+
     def _collect(self, calendars: list[Any], begin: datetime, end: datetime, show_day: bool) -> list[dict[str, Any]]:
         found: list[tuple[datetime, dict[str, Any]]] = []
         for cal in calendars:

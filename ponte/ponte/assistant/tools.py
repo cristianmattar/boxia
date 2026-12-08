@@ -11,6 +11,7 @@
   desliga sozinha (firmware Boxia). O ajuste fica guardado na placa.
 - desligar_robo: desliga a placa a pedido da pessoa (firmware Boxia). Com alarme marcado, avisa antes
   e só desliga depois da confirmação.
+- estilo_do_relogio: escolhe o mostrador e o fundo do relógio de repouso (firmware Boxia).
 - pesquisar_na_internet: repassa a pergunta ao provedor de pesquisa e mostra o cartão que vier com
   a resposta (placar, valor, lista ou texto).
 - encerrar_conversa: tratada pela sessão, que fecha a conversa depois da despedida.
@@ -39,6 +40,7 @@ from ..device import (
     ALARM_CANCEL,
     ALARM_LIST,
     BRIGHTNESS,
+    CLOCK_STYLE,
     POWER_OFF,
     POWER_SAVING,
     STATUS,
@@ -225,6 +227,26 @@ _POWER: dict[str, Any] = {
                 "type": "INTEGER",
                 "description": f"Minutos parado até o robô desligar sozinho, de 1 a {_MAX_OFF_MIN}. 0: nunca desliga sozinho.",
             },
+        },
+    },
+}
+
+# Relógio de repouso (firmware Boxia): os nomes são os que a placa entende.
+CLOCK_FACES = ("completo", "simples", "agenda")
+CLOCK_BACKGROUNDS = ("tema", "noite", "aurora", "por_do_sol", "floresta", "retrowave", "foto")
+_CLOCK: dict[str, Any] = {
+    "name": "estilo_do_relogio",
+    "description": "Escolhe a aparência do relógio de repouso, a tela que o robô mostra quando está parado, e "
+    "mostra uma prévia. Mostradores: completo (hora, data, clima e próximo compromisso), simples (só hora e "
+    "data) e agenda (hora e os próximos compromissos). Fundos: tema (claro ou escuro, como o resto da tela), "
+    "noite (azul), aurora (roxo e verde), por_do_sol (laranja e rosa), floresta (verde), retrowave (roxo e "
+    "magenta, com neon) e foto (a foto que a pessoa deixou na pasta fotos da ponte). Informe só o que a pessoa "
+    "pediu para mudar. Sem parâmetros, informa a aparência atual e as opções.",
+    "parameters": {
+        "type": "OBJECT",
+        "properties": {
+            "mostrador": {"type": "STRING", "enum": list(CLOCK_FACES)},
+            "fundo": {"type": "STRING", "enum": list(CLOCK_BACKGROUNDS)},
         },
     },
 }
@@ -418,6 +440,14 @@ def _power_time(value: Any, minimum: int, maximum: int) -> int | None:
     return 0 if number == 0 else max(minimum, min(maximum, number))
 
 
+def _clock_option(value: Any, options: tuple[str, ...]) -> str | None:
+    """Uma opção do relógio como a placa espera. Vazio mantém a atual. None: opção que não existe."""
+    key = "_".join(str(value or "").strip().lower().replace("ô", "o").replace("-", " ").split())
+    if not key:
+        return ""
+    return key if key in options else None
+
+
 def _theme_mode(value: Any) -> str:
     text = str(value or "").strip().lower()
     if text.startswith("auto"):
@@ -473,6 +503,10 @@ class Tools:
         return self._device_has(POWER_SAVING)
 
     @property
+    def has_clock_style(self) -> bool:
+        return self._device_has(CLOCK_STYLE)
+
+    @property
     def has_search(self) -> bool:
         return self._search is not None
 
@@ -496,6 +530,8 @@ class Tools:
             result.append(_POWER)
         if self._device_has(POWER_OFF):
             result.append(_TURN_OFF)
+        if self.has_clock_style:
+            result.append(_CLOCK)
         if self._search is not None:
             result.append(_SEARCH)
         return result
@@ -532,6 +568,8 @@ class Tools:
                 return await self._power_call(args)
             if name == TURN_OFF and self._device_has(POWER_OFF):
                 return await self._turn_off_call(args)
+            if name == "estilo_do_relogio" and self.has_clock_style:
+                return await self._clock_call(args)
             if name == "pesquisar_na_internet" and self._search is not None:
                 return await self._search_call(str(args.get("pergunta") or ""))
             for tool_name, mcp, _ in _DEVICE:
@@ -713,6 +751,40 @@ class Tools:
             "que ele volta pelo botão da placa.",
         }
 
+    # Relógio de repouso
+
+    async def _clock_call(self, args: dict[str, Any]) -> dict[str, Any]:
+        assert self._device is not None
+        face = _clock_option(args.get("mostrador"), CLOCK_FACES)
+        background = _clock_option(args.get("fundo"), CLOCK_BACKGROUNDS)
+        if face is None or background is None:
+            return {
+                "erro": f"Opção desconhecida. Mostradores: {', '.join(CLOCK_FACES)}. "
+                f"Fundos: {', '.join(CLOCK_BACKGROUNDS)}."
+            }
+        saved = await self._device.call(CLOCK_STYLE, {"face": face, "background": background})
+        if not isinstance(saved, dict):
+            return {"erro": "A placa não informou a aparência do relógio."}
+        result: dict[str, Any] = {}
+        if saved.get("background") == "foto" and saved.get("photo") is False:
+            result["aviso"] = (
+                "O fundo de foto ficou escolhido, mas a placa ainda não tem a foto. Ela busca a imagem na ponte "
+                "cerca de meio minuto depois do fim da conversa. Se a foto não aparecer, falta colocar um arquivo "
+                "chamado fundo (JPG, PNG ou WebP) na pasta fotos da ponte. Até lá o relógio usa as cores do tema."
+            )
+        return {
+            **result,
+            "ok": True,
+            "mostrador": str(saved.get("face", "")),
+            "fundo": str(saved.get("background", "")),
+            "mostradores": list(CLOCK_FACES),
+            "fundos": list(CLOCK_BACKGROUNDS),
+            "observacao": "A prévia aparece na tela por alguns segundos. O relógio de repouso volta quando o robô "
+            "fica parado. Em placas com toque também dá para trocar com o dedo: segurar o relógio de repouso até "
+            "aparecer a moldura, arrastar para os lados (mostrador) ou para cima e para baixo (fundo) e tocar "
+            "para concluir.",
+        }
+
     # Cotação
 
     async def _quote_call(self, args: dict[str, Any]) -> dict[str, Any]:
@@ -802,6 +874,21 @@ class Tools:
             return None
 
     # Clima
+
+    async def weather_now(self) -> dict[str, Any] | None:
+        """Tempo de agora na cidade padrão, no formato da tela de repouso. None se não der para saber."""
+        try:
+            city = await self._where()
+            if not city:
+                return None
+            weather = await self._weather(city)
+            if "erro" in weather:
+                return None
+            view = _weather_view(weather, datetime.now(ZoneInfo(self._timezone)))
+            return {"temp": view["temp"], "desc": screen_text(view["desc"], 40), "icon": view["icon"]}
+        except Exception as exc:  # noqa: BLE001 (sem o clima, a tela de repouso mostra só o relógio)
+            log.warning("Não foi possível obter o clima para a tela de repouso (%s).", type(exc).__name__)
+            return None
 
     async def _where(self) -> str:
         """Cidade padrão. Com 'auto', estimada pelo IP público da placa (ou da ponte, na rede local)."""

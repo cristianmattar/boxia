@@ -121,6 +121,7 @@ def live_config(
             calendar=assistant_tools.has_calendar,
             alarms=assistant_tools.has_alarms,
             power=assistant_tools.has_power_saving,
+            clock_style=assistant_tools.has_clock_style,
             memory=memory,
             owner=cfg.owner_name,
         ),
