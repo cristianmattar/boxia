@@ -14,6 +14,7 @@ from typing import Protocol
 
 from aiohttp import web
 
+from ..assistant.calendar import Calendar
 from ..config import Config
 
 
@@ -25,12 +26,15 @@ class Mode(Protocol):
         ...
 
 
-def load_mode(cfg: Config) -> Mode:
-    """Carrega o modo configurado. Os modelos pesados só são importados pelo modo que os usa."""
+def load_mode(cfg: Config, calendar: Calendar | None = None) -> Mode:
+    """Carrega o modo configurado. Os modelos pesados só são importados pelo modo que os usa.
+
+    `calendar` é a agenda da ponte, a mesma da tela de repouso, para as duas dividirem o cache.
+    """
     if cfg.llm == "gemini":
         from .gemini.mode import GeminiMode
 
-        return GeminiMode(cfg)
+        return GeminiMode(cfg, calendar)
     from .claude.mode import ClaudeMode
 
     return ClaudeMode(cfg)

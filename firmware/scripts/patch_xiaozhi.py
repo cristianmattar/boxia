@@ -81,7 +81,7 @@ def main() -> None:
     # Código do Boxia, fonte dos números, idioma pt-BR e coleção de emojis grandes.
     patch(root, "main/CMakeLists.txt", [
         ('set(SOURCES "audio/audio_codec.cc"',
-         'set(SOURCES "boxia/boxia_ui.cc"\n            "boxia/font_boxia_numbers_60.c"\n            "audio/audio_codec.cc"'),
+         'set(SOURCES "boxia/boxia_ui.cc"\n            "boxia/font_boxia_numbers_60.c"\n            "boxia/font_boxia_numbers_40.c"\n            "audio/audio_codec.cc"'),
         ('''    set(BOARD_DIR "spotpear/sp-esp32-s3-1.54-muma")
     set(BUILTIN_TEXT_FONT font_noto_sans_basic_16_4)
     set(BUILTIN_ICON_FONT font_material_symbols_16_4)
@@ -136,12 +136,31 @@ def main() -> None:
                 cJSON_Delete(copy);
             });
         } else if (strcmp(type->valuestring, "alert") == 0) {'''),
+        # Encerrar a conversa em qualquer ponto dela, para o gesto de voltar ao relógio.
+        ('void Application::StartListening() {',
+         '''void Application::EndChat() {
+    Schedule([this]() {
+        if (protocol_ && protocol_->IsAudioChannelOpened()) {
+            protocol_->CloseAudioChannel();
+        }
+    });
+}
+
+void Application::StartListening() {'''),
+    ])
+    patch(root, "main/application.h", [
+        ('    void ToggleChatState();\n',
+         '    void ToggleChatState();\n\n'
+         '    // Boxia: encerra a conversa, esteja a placa ouvindo ou falando. Pode ser chamado de qualquer tarefa.\n'
+         '    void EndChat();\n'),
     ])
 
-    # A ponte descobre pelo hello que a placa tem as telas do Boxia.
+    # A ponte descobre pelo hello que a placa tem as telas do Boxia, e em qual versão. A versão sobe
+    # quando o firmware ganha telas novas: 2 trouxe valor, lista, texto e a contagem regressiva.
     patch(root, "main/protocols/websocket_protocol.cc", [
         ('    cJSON_AddBoolToObject(features, "mcp", true);',
-         '    cJSON_AddBoolToObject(features, "mcp", true);\n    cJSON_AddBoolToObject(features, "boxia_ui", true);'),
+         '    cJSON_AddBoolToObject(features, "mcp", true);\n    cJSON_AddBoolToObject(features, "boxia_ui", true);\n'
+         '    cJSON_AddNumberToObject(features, "boxia_ui_version", 2);'),
     ])
 
     # Só a palavra de ativação principal ("Hi, ESP"): a segunda dobrava os disparos falsos.
@@ -193,7 +212,13 @@ def main() -> None:
         InitializeButtons();''',
          '''        InitializeSt7789Display();
         InitializeButtons();
-        boxia::BoxiaUi::GetInstance().Start(display_, [this]() { power_save_timer_->WakeUp(); });
+        boxia::BoxiaUi::GetInstance().Start(display_, {
+            .wake = [this]() { power_save_timer_->WakeUp(); },
+            .set_idle_times = [this](int sleep_seconds, int shutdown_seconds) {
+                power_save_timer_->SetTimeouts(sleep_seconds, shutdown_seconds);
+            },
+            .power_off = [this]() { PowerOff(); },
+        });
         if (cst816d_ != nullptr) {
             boxia::BoxiaUi::GetInstance().RegisterTouch(display_, [this](int& x, int& y) {
                 const auto& point = cst816d_->GetTouchPoint();
@@ -205,12 +230,66 @@ def main() -> None:
                 return true;
             });
         }'''),
+        # O original desligava a placa depois de 5 minutos parada na bateria. No Boxia os tempos vêm
+        # da economia de bateria guardada na placa (BoxiaUi), e o padrão é nunca desligar.
+        ('        power_save_timer_ = new PowerSaveTimer(-1, 60, 300);\n',
+         '        power_save_timer_ = new PowerSaveTimer(-1, 60, -1);  // Boxia: tempos ajustados em BoxiaUi::Start\n'),
+        # O desligamento vira um método, usado também pelo desligar por voz. Na bateria, o pino 3 corta
+        # a alimentação. No USB a placa segue alimentada e fica em sono profundo: o botão BOOT a acorda,
+        # e por isso a trava do pino 3 é solta na partida.
+        ("""    void InitializePowerSaveTimer() {
+        rtc_gpio_init(GPIO_NUM_3);
+""",
+         """    void PowerOff() {
+        ESP_LOGI(TAG, "Shutting down");
+        rtc_gpio_set_level(GPIO_NUM_3, 0);
+        rtc_gpio_hold_en(GPIO_NUM_3);
+        esp_lcd_panel_disp_on_off(panel_, false);
+        rtc_gpio_pullup_en(BOOT_BUTTON_GPIO);
+        rtc_gpio_pulldown_dis(BOOT_BUTTON_GPIO);
+        esp_sleep_enable_ext0_wakeup(BOOT_BUTTON_GPIO, 0);
+        esp_deep_sleep_start();
+    }
+
+    void InitializePowerSaveTimer() {
+        rtc_gpio_init(GPIO_NUM_3);
+        rtc_gpio_hold_dis(GPIO_NUM_3);
+"""),
         # Com alarme marcado a placa não desliga sozinha: desligada, ele não tocaria.
-        ('            ESP_LOGI(TAG, "Shutting down");\n',
-         '            if (boxia::BoxiaUi::GetInstance().HasPendingAlarm()) {\n'
-         '                return;\n'
-         '            }\n'
-         '            ESP_LOGI(TAG, "Shutting down");\n'),
+        ("""            ESP_LOGI(TAG, "Shutting down");
+            rtc_gpio_set_level(GPIO_NUM_3, 0);
+            // 启用保持功能，确保睡眠期间电平不变
+            rtc_gpio_hold_en(GPIO_NUM_3);
+            esp_lcd_panel_disp_on_off(panel_, false); //关闭显示
+            esp_deep_sleep_start();
+""",
+         """            if (boxia::BoxiaUi::GetInstance().HasPendingAlarm()) {
+                return;
+            }
+            PowerOff();
+"""),
+    ])
+
+    # Economia de bateria configurável: os tempos de escurecer a tela e de desligar, antes fixos na
+    # criação do temporizador, passam a poder ser trocados com a placa ligada.
+    patch(root, "main/boards/common/power_save_timer.h", [
+        ('    void WakeUp();\n',
+         '    void WakeUp();\n'
+         '    // Boxia: troca os tempos com a placa ligada. -1 desliga a etapa.\n'
+         '    void SetTimeouts(int seconds_to_sleep, int seconds_to_shutdown);\n'),
+    ])
+    patch(root, "main/boards/common/power_save_timer.cc", [
+        ('void PowerSaveTimer::WakeUp() {\n',
+         '''void PowerSaveTimer::SetTimeouts(int seconds_to_sleep, int seconds_to_shutdown) {
+    // A contagem recomeça antes da troca: um tempo novo menor que o já contado não desliga a placa na hora.
+    ticks_ = 0;
+    seconds_to_sleep_ = seconds_to_sleep;
+    seconds_to_shutdown_ = seconds_to_shutdown;
+    WakeUp();
+}
+
+void PowerSaveTimer::WakeUp() {
+'''),
     ])
     if args.frase:
         custom_wake_phrase(root, args.frase, args.limiar)

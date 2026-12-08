@@ -28,9 +28,15 @@ O Boxia troca esse servidor por um seu, a **ponte**. A placa continua a mesma. O
 | "O que eu tenho essa semana?" | Lê a sua agenda do Google e lista os compromissos, que você rola com o dedo |
 | "Quem vai estar na reunião das 11h?" | Diz os participantes do compromisso |
 | "Aumenta o volume", "tema escuro" | Ajusta a própria placa e mostra uma barra que você arrasta com o dedo |
-| "Me lembra de tirar o bolo em 20 minutos" | Marca o lembrete na placa, que toca e mostra o aviso na hora (firmware Boxia) |
+| "Desligue sozinho depois de 30 minutos parado" | Ajusta a economia de bateria: quando a tela escurece e se a placa desliga sozinha fora do carregador (firmware Boxia) |
+| "Desliga o robô" | Desliga a placa. Se houver alarme marcado, avisa antes (firmware Boxia) |
+| "Me lembra de tirar o bolo em 20 minutos" | Marca o timer na placa, mostra a contagem regressiva na tela e toca na hora (firmware Boxia) |
 | "Me acorda às 7h de segunda a sexta" | Cria um alarme que se repete nos dias escolhidos |
+| Nada: ele avisa sozinho | Dez minutos antes de um compromisso da agenda, toca e mostra o compromisso na tela (firmware Boxia) |
+| "Coloca o fundo retrowave no relógio", "mostrador de agenda" | Troca a aparência do relógio de repouso, que mostra a hora, o clima e o próximo compromisso (firmware Boxia) |
+| "Quanto está o dólar?", "quanto é 100 euros em reais?" | Consulta a cotação de agora e mostra o valor em destaque, com a variação do dia |
 | "Quanto foi o jogo do Brasil?" | Pesquisa na internet, responde e mostra o placar na tela |
+| "Quais as notícias de hoje?", "como está a tabela do Brasileirão?" | Pesquisa na internet, responde e mostra uma lista que você rola com o dedo |
 | "Conta uma história", "me conta uma piada" | Conversa, brinca e puxa assunto, como um companheiro de mesa |
 | "Você é demais!" | O rosto reage, e a resposta vem com carinho |
 | "Tchau!" | Despede-se e para de ouvir |
@@ -93,10 +99,15 @@ O firmware oficial mostra os cartões pequenos e por pouco tempo, e o toque só 
 
 - Cartões nativos em tela cheia, nas cores do tema.
 - Agenda que rola com o dedo.
-- Relógio de repouso quando o robô está parado.
+- Relógio de repouso quando o robô está parado, com o clima e o próximo compromisso. São três mostradores e sete fundos, que você troca por voz ou segurando o dedo na tela. Um dos fundos é uma [foto sua](docs/foto-de-fundo.md).
+- Atalho para o relógio: arrastar o dedo na tela do robô encerra a conversa e volta para o relógio na hora.
+- Aviso de compromisso: a placa toca e mostra o compromisso da agenda minutos antes de ele começar, mesmo sem conversa.
 - Alarmes, timers e lembretes guardados na placa, inclusive os que se repetem na semana. Tocam mesmo com a ponte desligada.
-- Cartão de placar para jogos.
+- Cartão de placar para jogos e cartões de valor, lista e texto para cotações e resultados de pesquisa.
+- Contagem regressiva do timer na tela, também junto do relógio de repouso.
 - Barra de volume e de brilho que você arrasta com o dedo.
+- Economia de bateria ajustável por voz. Por padrão, a placa não desliga sozinha na bateria.
+- Desligar por voz, com aviso quando há alarme marcado.
 - Rosto maior, interface em português do Brasil e "Jarvis" como palavra de ativação.
 
 A gravação faz backup completo da placa antes e preserva o Wi-Fi e a configuração. Veja o [guia do firmware](firmware/README.md).
@@ -110,6 +121,7 @@ A gravação faz backup completo da placa antes e preserva o Wi-Fi e a configura
 | [Fase 3: Docker e VPS](docs/fase-3-vps.md) | Container, HTTPS, segurança e deploy numa VPS |
 | [Modo Gemini Live](docs/modo-gemini-live.md) | Chave grátis, vozes, ferramentas, agenda e diagnóstico |
 | [Firmware Boxia](firmware/README.md) | Telas nativas, compilação, gravação e protocolo |
+| [Foto de fundo](docs/foto-de-fundo.md) | Como colocar uma foto sua no relógio de repouso |
 | [Código da ponte](ponte/README.md) | Organização do código e testes, para quem quer contribuir |
 
 ## Estrutura do repositório
@@ -127,14 +139,14 @@ boxia/
 - **Limites de uso:** uma conversa por placa, número máximo de conversas simultâneas e duração máxima de cada uma, para um segredo vazado não consumir a sua cota.
 - **Chaves:** ficam só no `.env`, que o git ignora e o assistente grava com leitura só para o seu usuário.
 - **Agenda:** é lida pelo endereço secreto do Google, só leitura. Esse endereço nunca aparece no log.
-- **Para onde vão os dados:** no modo Gemini, a conversa vai para o Google, que na camada grátis pode usá-la para treinar modelos. Com `CIDADE_PADRAO=auto`, o IP de onde a placa se conecta vai ao ipinfo.io para estimar a cidade.
+- **Para onde vão os dados:** no modo Gemini, a conversa vai para o Google, que na camada grátis pode usá-la para treinar modelos. Com `CIDADE_PADRAO=auto`, o IP de onde a placa se conecta vai ao ipinfo.io para estimar a cidade. A cotação de moedas vem da AwesomeAPI, que recebe só os códigos das duas moedas.
 - **Assinatura do Claude:** o login é para uso pessoal. Não ofereça a ponte com a sua conta para outras pessoas.
 
 ## Estado do projeto
 
 O Boxia é um projeto pessoal em evolução, testado numa placa real. O que vale saber antes de adotar:
 
-- **Funciona hoje:** conversa nos dois modos, hora, clima, agenda do Google (leitura), controles da placa, cartões na tela, memória de curto prazo, pesquisa na internet pelo Claude e o firmware Boxia para a Spotpear 1.54", com alarmes e lembretes.
+- **Funciona hoje:** conversa nos dois modos, hora, clima, cotação de moedas, agenda do Google (leitura), controles da placa, cartões na tela, memória de curto prazo, pesquisa na internet pelo Claude e o firmware Boxia para a Spotpear 1.54", com alarmes, timers e lembretes.
 - **Limitações conhecidas:**
   - A busca do próprio Gemini é recusada na camada grátis. A pesquisa na internet funciona pelo Claude da sua assinatura (`PESQUISA`), e leva de 10 a 20 segundos.
   - Na Spotpear 1.54", a voz não interrompe o robô enquanto ele fala: a placa não tem cancelamento de eco. Para interromper, toque na tela.

@@ -4,13 +4,22 @@
   um cartão (relógio, clima ou compromissos).
 - ajustar_volume, ajustar_brilho, mudar_tema e estado_do_aparelho: repassadas à placa pelo MCP.
   Só aparecem para o modelo se a placa conectada tiver a ferramenta correspondente.
-- criar_alarme, listar_alarmes e cancelar_alarme: alarmes guardados na placa (firmware Boxia).
-- pesquisar_na_internet: repassa a pergunta ao provedor de pesquisa e mostra o placar, se houver.
+- cotacao: cotação de moedas e criptomoedas e conversão entre elas, com o valor em destaque na tela.
+- criar_alarme, listar_alarmes e cancelar_alarme: alarmes guardados na placa (firmware Boxia). Um
+  timer (prazo em minutos) mostra a contagem regressiva na tela.
+- economia_de_bateria: consulta e ajusta quando a placa, fora do carregador, escurece a tela e quando
+  desliga sozinha (firmware Boxia). O ajuste fica guardado na placa.
+- desligar_robo: desliga a placa a pedido da pessoa (firmware Boxia). Com alarme marcado, avisa antes
+  e só desliga depois da confirmação.
+- estilo_do_relogio: escolhe o mostrador e o fundo do relógio de repouso (firmware Boxia).
+- pesquisar_na_internet: repassa a pergunta ao provedor de pesquisa e mostra o cartão que vier com
+  a resposta (placar, valor, lista ou texto).
 - encerrar_conversa: tratada pela sessão, que fecha a conversa depois da despedida.
 
 O clima vem do Open-Meteo (https://open-meteo.com), gratuito para uso não comercial, sem chave:
 só o nome da cidade é enviado. Com CIDADE_PADRAO=auto, a cidade é estimada pelo IP público de onde
-a placa se conecta, pelo ipinfo.io; nesse caso o IP é enviado a esse serviço.
+a placa se conecta, pelo ipinfo.io; nesse caso o IP é enviado a esse serviço. As cotações vêm da
+AwesomeAPI, também gratuita e sem chave (quotes.py).
 """
 
 from __future__ import annotations
@@ -18,6 +27,7 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import logging
+import math
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 from typing import Any
@@ -25,10 +35,24 @@ from zoneinfo import ZoneInfo
 
 import aiohttp
 
-from ..device import ALARM_ADD, ALARM_CANCEL, ALARM_LIST, BRIGHTNESS, STATUS, THEME, VOLUME, DeviceTools
+from ..device import (
+    ALARM_ADD,
+    ALARM_CANCEL,
+    ALARM_LIST,
+    BRIGHTNESS,
+    CLOCK_STYLE,
+    POWER_OFF,
+    POWER_SAVING,
+    STATUS,
+    THEME,
+    VOLUME,
+    DeviceTools,
+)
 from . import cards
 from .calendar import PERIODS, Calendar
+from .quotes import QuoteError, Quotes, amount_of, currency_code, quote_result, quote_view
 from .search import Search, SearchError
+from .views import Card, screen_text
 
 log = logging.getLogger(__name__)
 
@@ -38,6 +62,8 @@ Render = Callable[[int, str], bytes]
 ShowCard = Callable[[dict[str, Any], Render | None], Awaitable[None]]
 # Tempo da barra de volume e brilho na tela, contado a partir do último toque.
 _LEVEL_MS = 4000
+# Listas e textos ficam mais tempo na tela: há mais o que ler. O tempo pausa enquanto o dedo rola.
+_READING_MS = 20000
 # Aplica o modo de tema escolhido pela pessoa: "claro", "escuro" ou "automatico".
 SetTheme = Callable[[str], Awaitable[None]]
 THEME_MODES = ("claro", "escuro", "automatico")
@@ -96,6 +122,21 @@ _BASE: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "name": "cotacao",
+        "description": "Informa a cotação de agora de uma moeda ou criptomoeda, com a variação do dia, converte "
+        "valores entre moedas e mostra o resultado na tela. Use para dólar, euro, bitcoin e outras moedas. "
+        "Para ações, índices da bolsa e outros preços, pesquise na internet.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "de": {"type": "STRING", "description": "Código da moeda de origem, como USD, EUR, GBP, ARS, BTC ou ETH."},
+                "para": {"type": "STRING", "description": "Código da moeda de destino. Padrão: BRL."},
+                "valor": {"type": "NUMBER", "description": "Quantia a converter, na moeda de origem. Padrão: 1."},
+            },
+            "required": ["de"],
+        },
+    },
 ]
 
 _AGENDA = {
@@ -111,6 +152,9 @@ _AGENDA = {
 
 # Alarmes e lembretes. Ficam na placa (firmware Boxia) e tocam mesmo com a ponte desligada.
 _MAX_ALARM_S = 31 * 24 * 3600
+# Prazo em minutos de até um dia é um timer: a placa mostra a contagem regressiva. Além disso, é um
+# lembrete com data, sem contagem.
+_MAX_TIMER_S = 24 * 3600
 _DAY_KEYS = ("seg", "ter", "qua", "qui", "sex", "sab", "dom")
 _DAY_ALIASES = {**{key: day for day, key in enumerate(_DAY_KEYS)}, "sáb": 5}
 # Atalhos que o modelo às vezes manda no lugar da lista de dias.
@@ -123,7 +167,7 @@ _ALARMS: list[dict[str, Any]] = [
     {
         "name": "criar_alarme",
         "description": "Cria um alarme, timer ou lembrete que toca no robô. Informe 'em_minutos' para prazos "
-        "curtos (timer) ou 'quando' para um horário. Para repetir toda semana (todos os dias, dias úteis, "
+        "curtos (timer, com contagem regressiva na tela) ou 'quando' para um horário. Para repetir toda semana (todos os dias, dias úteis, "
         "só às segundas), informe 'repetir' e, em 'quando', só o horário. Chame data_e_hora antes se não "
         "souber a data de hoje.",
         "parameters": {
@@ -145,7 +189,11 @@ _ALARMS: list[dict[str, Any]] = [
             },
         },
     },
-    {"name": "listar_alarmes", "description": "Lista os alarmes e lembretes marcados no robô."},
+    {
+        "name": "listar_alarmes",
+        "description": "Lista os alarmes, timers e lembretes marcados no robô e os mostra na tela. "
+        "Use também para dizer quanto tempo falta num timer.",
+    },
     {
         "name": "cancelar_alarme",
         "description": "Cancela um alarme pelo número dele (veja em listar_alarmes), ou todos com numero 0.",
@@ -156,6 +204,70 @@ _ALARMS: list[dict[str, Any]] = [
         },
     },
 ]
+
+# Economia de bateria (firmware Boxia). Os limites são os da placa, que guarda o ajuste.
+_MIN_DIM_S, _MAX_DIM_S = 10, 3600
+_MAX_OFF_MIN = 24 * 60
+_POWER: dict[str, Any] = {
+    "name": "economia_de_bateria",
+    "description": "Consulta ou ajusta a economia de bateria do robô, que só vale com ele fora do carregador: "
+    "depois de quanto tempo parado a tela escurece e depois de quanto tempo parado ele desliga sozinho. Use "
+    "sempre que falarem em economia de bateria ou de energia, modos de energia, suspensão ou em quanto tempo "
+    "o robô fica ligado. Sem parâmetros, só informa o ajuste atual e como mudá-lo. Informe apenas o que a "
+    "pessoa pediu para mudar. Ao ativar o desligamento, avise que, desligado, o robô não ouve o chamado e só "
+    "volta pelo botão.",
+    "parameters": {
+        "type": "OBJECT",
+        "properties": {
+            "escurecer_apos_s": {
+                "type": "INTEGER",
+                "description": f"Segundos parado até a tela escurecer, de {_MIN_DIM_S} a {_MAX_DIM_S}. 0: nunca escurece.",
+            },
+            "desligar_apos_min": {
+                "type": "INTEGER",
+                "description": f"Minutos parado até o robô desligar sozinho, de 1 a {_MAX_OFF_MIN}. 0: nunca desliga sozinho.",
+            },
+        },
+    },
+}
+
+# Relógio de repouso (firmware Boxia): os nomes são os que a placa entende.
+CLOCK_FACES = ("completo", "simples", "agenda")
+CLOCK_BACKGROUNDS = ("tema", "noite", "aurora", "por_do_sol", "floresta", "retrowave", "foto")
+_CLOCK: dict[str, Any] = {
+    "name": "estilo_do_relogio",
+    "description": "Escolhe a aparência do relógio de repouso, a tela que o robô mostra quando está parado, e "
+    "mostra uma prévia. Mostradores: completo (hora, data, clima e próximo compromisso), simples (só hora e "
+    "data) e agenda (hora e os próximos compromissos). Fundos: tema (claro ou escuro, como o resto da tela), "
+    "noite (azul), aurora (roxo e verde), por_do_sol (laranja e rosa), floresta (verde), retrowave (roxo e "
+    "magenta, com neon) e foto (a foto que a pessoa deixou na pasta fotos da ponte). Informe só o que a pessoa "
+    "pediu para mudar. Sem parâmetros, informa a aparência atual e as opções.",
+    "parameters": {
+        "type": "OBJECT",
+        "properties": {
+            "mostrador": {"type": "STRING", "enum": list(CLOCK_FACES)},
+            "fundo": {"type": "STRING", "enum": list(CLOCK_BACKGROUNDS)},
+        },
+    },
+}
+
+TURN_OFF = "desligar_robo"
+_TURN_OFF: dict[str, Any] = {
+    "name": TURN_OFF,
+    "description": "Desliga o robô por completo, quando a pessoa pedir para desligar o aparelho. Desligado, ele "
+    "não ouve o chamado nem toca alarmes, e só volta pelo botão da placa. Para só parar de ouvir, use "
+    "encerrar_conversa. Se houver alarmes marcados, a ferramenta avisa em vez de desligar: conte isso à pessoa "
+    "e só chame de novo, com confirmar verdadeiro, se ela quiser desligar mesmo assim.",
+    "parameters": {
+        "type": "OBJECT",
+        "properties": {
+            "confirmar": {
+                "type": "BOOLEAN",
+                "description": "Verdadeiro só depois que a pessoa, avisada dos alarmes marcados, confirmar que quer desligar.",
+            }
+        },
+    },
+}
 
 _SEARCH: dict[str, Any] = {
     "name": "pesquisar_na_internet",
@@ -299,8 +411,41 @@ def _alarm_seconds(args: dict[str, Any], now: datetime, days: int = 0) -> int | 
                 break
             first += timedelta(days=1)
         moment = first
-    seconds = round((moment - now).total_seconds())
+    # Arredonda para cima: com a fração de segundo descartada, o alarme das 7h tocaria às 6h59min59s
+    # e apareceria na tela como 06:59.
+    seconds = math.ceil((moment - now).total_seconds())
     return seconds if seconds >= 5 else None
+
+
+def _left_text(seconds: int) -> str:
+    """Tempo que falta num timer, como se fala: '2 h 5 min', '9 min 30 s', '45 s'."""
+    hours, minutes, rest = seconds // 3600, seconds // 60 % 60, seconds % 60
+    if hours:
+        return f"{hours} h {minutes} min" if minutes else f"{hours} h"
+    if minutes:
+        return f"{minutes} min {rest} s" if rest else f"{minutes} min"
+    return f"{rest} s"
+
+
+def _power_time(value: Any, minimum: int, maximum: int) -> int | None:
+    """Um tempo da economia de bateria como a placa espera: -1 mantém o atual, 0 é nunca. None: inválido."""
+    if value is None or value == "":
+        return -1
+    try:
+        number = round(float(value))
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if number < 0:
+        return None
+    return 0 if number == 0 else max(minimum, min(maximum, number))
+
+
+def _clock_option(value: Any, options: tuple[str, ...]) -> str | None:
+    """Uma opção do relógio como a placa espera. Vazio mantém a atual. None: opção que não existe."""
+    key = "_".join(str(value or "").strip().lower().replace("ô", "o").replace("-", " ").split())
+    if not key:
+        return ""
+    return key if key in options else None
 
 
 def _theme_mode(value: Any) -> str:
@@ -314,6 +459,10 @@ def _clamp(value: Any) -> int:
     return max(0, min(100, int(value)))
 
 
+# Uma consulta de cotações para todas as conversas, para o cache valer entre elas.
+_QUOTES = Quotes()
+
+
 class Tools:
     def __init__(
         self,
@@ -325,6 +474,7 @@ class Tools:
         show_card: ShowCard | None = None,
         set_theme: SetTheme | None = None,
         search: Search | None = None,
+        quotes: Quotes | None = None,
     ) -> None:
         self._timezone = timezone
         self._default_city = default_city
@@ -334,6 +484,7 @@ class Tools:
         self._show_card = show_card
         self._set_theme = set_theme
         self._search = search
+        self._quotes = quotes or _QUOTES
         self._located: str | None = None
         self._card_tasks: set[asyncio.Task[None]] = set()
 
@@ -345,6 +496,15 @@ class Tools:
     def has_alarms(self) -> bool:
         """Alarmes existem só no firmware Boxia. Antes de a placa informar as ferramentas, has() já nega."""
         return self._device is not None and self._device.has(ALARM_ADD)
+
+    @property
+    def has_power_saving(self) -> bool:
+        """A economia de bateria ajustável existe só no firmware Boxia que anuncia a ferramenta."""
+        return self._device_has(POWER_SAVING)
+
+    @property
+    def has_clock_style(self) -> bool:
+        return self._device_has(CLOCK_STYLE)
 
     @property
     def has_search(self) -> bool:
@@ -366,6 +526,12 @@ class Tools:
         result += [{"name": name, **decl} for name, mcp, decl in _DEVICE if self._device_has(mcp)]
         if self.has_alarms:
             result += _ALARMS
+        if self.has_power_saving:
+            result.append(_POWER)
+        if self._device_has(POWER_OFF):
+            result.append(_TURN_OFF)
+        if self.has_clock_style:
+            result.append(_CLOCK)
         if self._search is not None:
             result.append(_SEARCH)
         return result
@@ -385,6 +551,8 @@ class Tools:
                         lambda w, t: cards.weather_card(weather, now, w, t),
                     )
                 return weather
+            if name == "cotacao":
+                return await self._quote_call(args)
             if name == "agenda" and self._calendar is not None:
                 period = str(args.get("periodo") or "hoje")
                 title, events = await self._calendar.events(period if period in PERIODS else "hoje")
@@ -396,6 +564,12 @@ class Tools:
                 return {"periodo": title, "compromissos": events}
             if name in ("criar_alarme", "listar_alarmes", "cancelar_alarme") and self.has_alarms:
                 return await self._alarm_call(name, args)
+            if name == "economia_de_bateria" and self.has_power_saving:
+                return await self._power_call(args)
+            if name == TURN_OFF and self._device_has(POWER_OFF):
+                return await self._turn_off_call(args)
+            if name == "estilo_do_relogio" and self.has_clock_style:
+                return await self._clock_call(args)
             if name == "pesquisar_na_internet" and self._search is not None:
                 return await self._search_call(str(args.get("pergunta") or ""))
             for tool_name, mcp, _ in _DEVICE:
@@ -450,16 +624,38 @@ class Tools:
         now = datetime.now(ZoneInfo(self._timezone))
         if name == "listar_alarmes":
             items = await self._device.call(ALARM_LIST)
-            alarms = [
-                {
-                    "numero": int(item.get("id", 0)),
-                    "quando": self._when_text(now + timedelta(seconds=int(item.get("seconds", 0)))),
-                    "rotulo": str(item.get("label", "")),
-                    **({"repete": _days_text(int(item["days"]) & 127)} if int(item.get("days") or 0) & 127 else {}),
-                }
-                for item in (items if isinstance(items, list) else [])
-                if isinstance(item, dict)
-            ]
+            alarms: list[dict[str, Any]] = []
+            rows: list[dict[str, str]] = []
+            timers: list[int] = []
+            for item in items if isinstance(items, list) else []:
+                if not isinstance(item, dict):
+                    continue
+                number, left = int(item.get("id", 0)), max(0, int(item.get("seconds", 0)))
+                moment = now + timedelta(seconds=left)
+                label = str(item.get("label", ""))
+                repeat = int(item.get("days") or 0) & 127
+                is_timer = item.get("timer") is True
+                alarm: dict[str, Any] = {"numero": number, "quando": self._when_text(moment), "rotulo": label}
+                if repeat:
+                    alarm["repete"] = _days_text(repeat)
+                if is_timer:
+                    alarm["timer"], alarm["falta"] = True, _left_text(left)
+                    timers.append(number)
+                alarms.append(alarm)
+                day = f"{_WEEKDAYS[moment.weekday()]}, {moment.day} de {_MONTHS[moment.month - 1]}"
+                rows.append(
+                    {
+                        "title": screen_text(label, 60) or ("Timer" if is_timer else "Alarme"),
+                        "detail": (_days_text(repeat) if repeat else day).capitalize(),
+                        "value": f"{moment.hour:02d}:{moment.minute:02d}",
+                    }
+                )
+            if len(alarms) == 1 and timers:
+                self._timer(timers[0])  # só um timer correndo: a contagem dele responde melhor que a lista
+            else:
+                self._show(
+                    {"view": "list", "data": {"title": "Alarmes", "items": rows, "empty": "Não há alarmes marcados."}}
+                )
             return {"alarmes": alarms}
         if name == "cancelar_alarme":
             removed = await self._device.call(ALARM_CANCEL, {"id": max(0, int(args.get("numero") or 0))})
@@ -478,13 +674,131 @@ class Tools:
         request: dict[str, Any] = {"seconds": seconds, "label": label}
         if days:
             request["days"] = days
+        timer = not days and args.get("em_minutos") is not None and seconds <= _MAX_TIMER_S
+        if timer:
+            request["timer"] = True
         number = await self._device.call(ALARM_ADD, request)
         if not number:
             return {"erro": "A lista de alarmes está cheia (8). Cancele algum antes de criar outro."}
         result = {"ok": True, "numero": int(number), "quando": self._when_text(now + timedelta(seconds=seconds))}
         if days:
             result["repete"] = _days_text(days)
+        if timer:
+            result["contagem_na_tela"] = True
+            self._timer(int(number))
         return result
+
+    def _timer(self, number: int) -> None:
+        """Contagem regressiva de um timer. Quem conta é a placa, então o cartão só existe no firmware Boxia."""
+        self._card({"view": "timer", "data": {"id": number}}, None)
+
+    # Economia de bateria
+
+    async def _power_call(self, args: dict[str, Any]) -> dict[str, Any]:
+        assert self._device is not None
+        dim = _power_time(args.get("escurecer_apos_s"), _MIN_DIM_S, _MAX_DIM_S)
+        off = _power_time(args.get("desligar_apos_min"), 1, _MAX_OFF_MIN)
+        if dim is None or off is None:
+            return {"erro": "Informe os tempos como números inteiros a partir de zero. Zero significa nunca."}
+        saved = await self._device.call(POWER_SAVING, {"dim_seconds": dim, "off_minutes": off})
+        if not isinstance(saved, dict):
+            return {"erro": "A placa não informou a economia de bateria."}
+        dim_now, off_now = int(saved.get("dim_seconds") or 0), int(saved.get("off_minutes") or 0)
+        dim_text = _left_text(dim_now) if dim_now else ""
+        off_text = _left_text(off_now * 60) if off_now else ""
+        detail = "Parado, fora do carregador"
+        self._show(
+            {
+                "view": "list",
+                "data": {
+                    "title": "Economia de bateria",
+                    "items": [
+                        {"title": "Tela escurece", "detail": detail, "value": dim_text or "Nunca"},
+                        {"title": "Desliga sozinho", "detail": detail, "value": off_text or "Nunca"},
+                    ],
+                },
+            }
+        )
+        return {
+            "ok": True,
+            "tela_escurece": f"depois de {dim_text} parado" if dim_text else "nunca",
+            "desliga_sozinho": f"depois de {off_text} parado" if off_text else "nunca",
+            "observacao": "Vale só fora do carregador. Com alarme ou timer marcado, o robô não desliga sozinho.",
+            "como_mudar": "A pessoa pede por voz, por exemplo: 'desligue sozinho depois de 30 minutos parado', "
+            "'nunca desligue sozinho' ou 'escureça a tela depois de 2 minutos'.",
+        }
+
+    async def _turn_off_call(self, args: dict[str, Any]) -> dict[str, Any]:
+        """Desliga a placa. Com alarme marcado, primeiro avisa: desligada, ela não toca."""
+        assert self._device is not None
+        confirmed = args.get("confirmar") is True or str(args.get("confirmar")).strip().lower() in ("true", "sim")
+        if not confirmed and self.has_alarms:
+            items = await self._device.call(ALARM_LIST)
+            waits = [max(0, int(i.get("seconds", 0))) for i in items if isinstance(i, dict)] if isinstance(items, list) else []
+            if waits:
+                now = datetime.now(ZoneInfo(self._timezone))
+                count = "1 alarme marcado" if len(waits) == 1 else f"{len(waits)} alarmes marcados"
+                return {
+                    "desligado": False,
+                    "aviso": f"Há {count}, e o próximo toca {self._when_text(now + timedelta(seconds=min(waits)))}. "
+                    "Desligado, o robô não toca alarmes. Conte isso à pessoa e pergunte se ela quer desligar mesmo "
+                    "assim. Só se ela confirmar, chame desligar_robo de novo com confirmar verdadeiro.",
+                }
+        await self._device.call(POWER_OFF)
+        return {
+            "ok": True,
+            "instrucao": "O robô desliga assim que você terminar de falar. Despeça-se em uma frase curta e diga "
+            "que ele volta pelo botão da placa.",
+        }
+
+    # Relógio de repouso
+
+    async def _clock_call(self, args: dict[str, Any]) -> dict[str, Any]:
+        assert self._device is not None
+        face = _clock_option(args.get("mostrador"), CLOCK_FACES)
+        background = _clock_option(args.get("fundo"), CLOCK_BACKGROUNDS)
+        if face is None or background is None:
+            return {
+                "erro": f"Opção desconhecida. Mostradores: {', '.join(CLOCK_FACES)}. "
+                f"Fundos: {', '.join(CLOCK_BACKGROUNDS)}."
+            }
+        saved = await self._device.call(CLOCK_STYLE, {"face": face, "background": background})
+        if not isinstance(saved, dict):
+            return {"erro": "A placa não informou a aparência do relógio."}
+        result: dict[str, Any] = {}
+        if saved.get("background") == "foto" and saved.get("photo") is False:
+            result["aviso"] = (
+                "O fundo de foto ficou escolhido, mas a placa ainda não tem a foto. Ela busca a imagem na ponte "
+                "cerca de meio minuto depois do fim da conversa. Se a foto não aparecer, falta colocar um arquivo "
+                "chamado fundo (JPG, PNG ou WebP) na pasta fotos da ponte. Até lá o relógio usa as cores do tema."
+            )
+        return {
+            **result,
+            "ok": True,
+            "mostrador": str(saved.get("face", "")),
+            "fundo": str(saved.get("background", "")),
+            "mostradores": list(CLOCK_FACES),
+            "fundos": list(CLOCK_BACKGROUNDS),
+            "observacao": "A prévia aparece na tela por alguns segundos. O relógio de repouso volta quando o robô "
+            "fica parado. Em placas com toque também dá para trocar com o dedo: segurar o relógio de repouso até "
+            "aparecer a moldura, arrastar para os lados (mostrador) ou para cima e para baixo (fundo) e tocar "
+            "para concluir.",
+        }
+
+    # Cotação
+
+    async def _quote_call(self, args: dict[str, Any]) -> dict[str, Any]:
+        base = currency_code(args.get("de"))
+        target = currency_code(args.get("para") or "BRL")
+        if base is None or target is None:
+            return {"erro": "Informe as moedas pelo código de três letras, como USD, EUR ou BTC."}
+        amount = amount_of(args.get("valor", 1))
+        try:
+            quote = await self._quotes.quote(base, target)
+        except QuoteError as exc:
+            return {"erro": str(exc)}
+        self._show({"view": "value", "data": quote_view(quote, amount, self._timezone)})
+        return quote_result(quote, amount, self._timezone)
 
     # Pesquisa
 
@@ -494,10 +808,16 @@ class Tools:
             found = await self._search.search(question, now_text(self._timezone))
         except SearchError as exc:
             return {"erro": str(exc)}
-        if found.score is not None:
-            score = found.score
-            self._card({"view": "score", "data": score}, lambda w, t: cards.score_card(score, w, t))
+        if found.card is not None:
+            self._show(found.card)
         return {"resposta": found.answer, "origem": "pesquisa na internet feita agora"}
+
+    def _show(self, card: Card) -> None:
+        """Mostra um cartão genérico (placar, valor, lista ou texto): nativo, ou em imagem onde não houver."""
+        native = dict(card)
+        if card.get("view") in ("list", "text"):
+            native["duration_ms"] = _READING_MS
+        self._card(native, cards.renderer(card))
 
     def _level(self, kind: str, value: int) -> None:
         """Barra arrastável de volume ou brilho. Só existe no firmware Boxia, por isso não tem imagem."""
@@ -554,6 +874,21 @@ class Tools:
             return None
 
     # Clima
+
+    async def weather_now(self) -> dict[str, Any] | None:
+        """Tempo de agora na cidade padrão, no formato da tela de repouso. None se não der para saber."""
+        try:
+            city = await self._where()
+            if not city:
+                return None
+            weather = await self._weather(city)
+            if "erro" in weather:
+                return None
+            view = _weather_view(weather, datetime.now(ZoneInfo(self._timezone)))
+            return {"temp": view["temp"], "desc": screen_text(view["desc"], 40), "icon": view["icon"]}
+        except Exception as exc:  # noqa: BLE001 (sem o clima, a tela de repouso mostra só o relógio)
+            log.warning("Não foi possível obter o clima para a tela de repouso (%s).", type(exc).__name__)
+            return None
 
     async def _where(self) -> str:
         """Cidade padrão. Com 'auto', estimada pelo IP público da placa (ou da ponte, na rede local)."""

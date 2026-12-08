@@ -2,7 +2,7 @@
 # O WebSocket passa pelo mesmo proxy, sem configuração extra.
 {$DOMINIO} {
 	# Só os caminhos que a placa usa. O resto responde 404.
-	@placa path /xiaozhi/* /saude
+	@placa path /xiaozhi/* /boxia/* /saude
 	handle @placa {
 		reverse_proxy ponte:8000
 	}

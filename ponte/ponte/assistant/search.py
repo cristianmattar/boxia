@@ -2,7 +2,7 @@
 
 O Gemini Live grátis não pesquisa no Google. Quando a conversa pede um fato recente, a ponte faz a
 pergunta a um provedor de pesquisa, que busca na internet e devolve uma resposta curta, pronta para
-ser falada. Se a pergunta for sobre um jogo, vem junto um placar para o cartão da tela.
+ser falada. Quando ajuda, vem junto um cartão para a tela: placar, valor, lista ou texto.
 
 Provedores:
 - Claude: usa o Claude Code com o login da assinatura, sem custo extra. Roda só com a ferramenta de
@@ -30,6 +30,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
+from .views import Card, card_view
+
 log = logging.getLogger(__name__)
 
 _TIMEOUT_S = 40
@@ -39,7 +41,6 @@ _MAX_QUESTION = 300
 _MAX_ANSWER = 500
 _BLOCK_S = 3600  # provedor sem cota, crédito ou permissão fica de fora por uma hora
 _BLOCKING = (401, 402, 403, 429)
-_TIME = re.compile(r"^\d{1,2}:\d{2}$")
 
 _SYSTEM = (
     "Você pesquisa na internet para um robô de mesa que responde por voz. Use a busca, confira as "
@@ -51,19 +52,36 @@ _PROMPT = """\
 Agora é {now}. Pesquise na internet e responda em português do Brasil.
 
 Devolva só um objeto JSON, sem nenhum texto antes ou depois:
-{{"resposta": "...", "placar": null}}
+{{"resposta": "...", "cartao": null}}
 
 "resposta": no máximo três frases curtas, já prontas para serem faladas em voz alta: só o que foi \
 perguntado, sem introdução, links, listas ou markdown. Diga a data dos fatos. Se não encontrar, diga isso.
 
 Seja rápido: faça o mínimo de buscas (em geral uma ou duas) e pare assim que tiver a resposta.
 
-"placar": preencha só quando a pergunta for sobre um jogo (resultado, jogo em andamento ou próximo jogo):
-{{"casa": "mandante", "fora": "visitante", "gols_casa": 2, "gols_fora": 1, \
+"cartao": o que aparece na tela pequena do robô enquanto ele fala. Preencha só quando a resposta \
+couber num dos tipos abaixo, com textos curtos; senão, use null.
+
+Jogo (resultado, jogo em andamento ou próximo jogo):
+{{"tipo": "placar", "casa": "mandante", "fora": "visitante", "gols_casa": 2, "gols_fora": 1, \
 "situacao": "Encerrado", "campeonato": "nome curto", "horario": null, "detalhe": "17 de novembro"}}
 Use os nomes curtos dos times, como aparecem na TV (por exemplo "Atlético-MG", "Inter", "Brasil"). \
 Em "situacao" use "Encerrado", "Ao vivo" com o minuto, ou o dia do jogo ("Hoje", "Amanhã", "Sábado"). \
 Para jogo que ainda não começou, os gols são null e "horario" é a hora local no formato HH:MM.
+
+Um número em destaque (preço, índice, ação, medida, população):
+{{"tipo": "valor", "titulo": "Ibovespa", "valor": "128.450", "unidade": "pontos", \
+"variacao": "+0,8% no dia", "tendencia": "alta", "detalhe": "Fechamento de 4 de dezembro"}}
+"valor" leva só o número, no formato brasileiro. "unidade" é o símbolo ou a unidade ("R$", "km", "%"). \
+"variacao" e "detalhe" são opcionais. "tendencia" é "alta", "baixa" ou null.
+
+Vários itens (manchetes, classificação, programação, passos, ingredientes):
+{{"tipo": "lista", "titulo": "Brasileirão", "numerada": true, \
+"itens": [{{"titulo": "Palmeiras", "detalhe": null, "valor": "68 pts"}}]}}
+Até 8 itens. "detalhe" (uma linha embaixo do título) e "valor" (até 8 caracteres, à direita) são opcionais.
+
+Um texto curto para ler (definição, citação, endereço, tradução):
+{{"tipo": "texto", "titulo": "Resiliência", "texto": "até 300 caracteres"}}
 
 Pergunta: {question}"""
 
@@ -80,7 +98,7 @@ class SearchError(Exception):
 @dataclass(frozen=True)
 class SearchResult:
     answer: str
-    score: dict[str, Any] | None = None
+    card: Card | None = None  # cartão para a tela, já validado (views.py)
 
 
 class Search(Protocol):
@@ -96,40 +114,8 @@ def _clip(value: Any, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
-def _goals(value: Any) -> int | None:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    return int(value) if 0 <= value <= 199 else None
-
-
-def score_view(raw: Any) -> dict[str, Any] | None:
-    """Placar validado, no formato do cartão `score` da placa. None se faltar o essencial."""
-    if not isinstance(raw, dict):
-        return None
-    home, away = _clip(raw.get("casa"), 28), _clip(raw.get("fora"), 28)
-    if not home or not away:
-        return None
-    view: dict[str, Any] = {
-        "league": _clip(raw.get("campeonato"), 30),
-        "status": _clip(raw.get("situacao"), 26),
-        "home": home,
-        "away": away,
-        "note": _clip(raw.get("detalhe"), 30),
-    }
-    home_goals, away_goals = _goals(raw.get("gols_casa")), _goals(raw.get("gols_fora"))
-    kickoff = str(raw.get("horario") or "").strip()
-    if home_goals is not None and away_goals is not None:
-        view["home_score"], view["away_score"] = home_goals, away_goals
-    elif _TIME.match(kickoff):
-        hour, minute = kickoff.split(":")
-        view["time"] = f"{int(hour):02d}:{minute}"
-    else:
-        return None  # sem placar nem horário não há o que mostrar em destaque
-    return view
-
-
 def parse_answer(text: str) -> SearchResult:
-    """Lê a resposta do Claude. Se o JSON não vier como pedido, o texto inteiro vira a resposta."""
+    """Lê a resposta do provedor. Se o JSON não vier como pedido, o texto inteiro vira a resposta."""
     text = text.split("\nSources:")[0].strip()
     start, end = text.find("{"), text.rfind("}")
     if start >= 0 and end > start:
@@ -138,7 +124,7 @@ def parse_answer(text: str) -> SearchResult:
         except ValueError:
             data = None
         if isinstance(data, dict) and str(data.get("resposta") or "").strip():
-            return SearchResult(_clip(data["resposta"], _MAX_ANSWER), score_view(data.get("placar")))
+            return SearchResult(_clip(data["resposta"], _MAX_ANSWER), card_view(data.get("cartao")))
     answer = _clip(re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text), _MAX_ANSWER)
     if not answer:
         raise SearchError("A pesquisa não trouxe resultado.")

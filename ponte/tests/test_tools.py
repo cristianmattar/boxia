@@ -19,7 +19,7 @@ from ponte.assistant.tools import END_CONVERSATION, Tools, now_text
 from ponte.device import BRIGHTNESS, STATUS, THEME, VOLUME
 
 FUSO = "America/Sao_Paulo"
-BASICAS = [END_CONVERSATION, "data_e_hora", "previsao_do_tempo"]
+BASICAS = [END_CONVERSATION, "data_e_hora", "previsao_do_tempo", "cotacao"]
 DA_PLACA = ["ajustar_volume", "ajustar_brilho", "mudar_tema", "estado_do_aparelho"]
 
 

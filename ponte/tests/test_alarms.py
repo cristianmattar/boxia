@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -9,7 +10,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from ponte.assistant.persona import build_prompt
-from ponte.assistant.tools import Tools, _alarm_days, _alarm_seconds, _days_text
+from ponte.assistant.tools import Tools, _alarm_days, _alarm_seconds, _days_text, _left_text
 from ponte.device import ALARM_ADD, ALARM_CANCEL, ALARM_LIST
 
 FUSO = "America/Sao_Paulo"
@@ -24,9 +25,13 @@ class PlacaComAlarmes:
         self.cheia = cheia
         self.chamadas: list[tuple[str, dict[str, Any]]] = []
         self.pendentes: list[dict[str, Any]] = []
+        self.cartoes: list[tuple[dict[str, Any], Any]] = []
 
     def has(self, ferramenta: str) -> bool:
         return self.com_alarmes and ferramenta in (ALARM_ADD, ALARM_LIST, ALARM_CANCEL)
+
+    async def mostrar(self, nativo: dict[str, Any], desenho: Any) -> None:
+        self.cartoes.append((nativo, desenho))
 
     async def call(self, nome: str, argumentos: dict[str, Any] | None = None) -> Any:
         argumentos = argumentos or {}
@@ -38,7 +43,13 @@ class PlacaComAlarmes:
             return len(self.pendentes)
         if nome == ALARM_LIST:
             return [
-                {"id": p["id"], "seconds": p["seconds"], "label": p["label"], "days": p.get("days", 0)}
+                {
+                    "id": p["id"],
+                    "seconds": p["seconds"],
+                    "label": p["label"],
+                    "days": p.get("days", 0),
+                    "timer": p.get("timer", False),
+                }
                 for p in self.pendentes
             ]
         if nome == ALARM_CANCEL:
@@ -94,7 +105,7 @@ async def test_sem_firmware_boxia_criar_alarme_devolve_erro() -> None:
 async def test_criar_timer_manda_segundos_e_rotulo_para_a_placa() -> None:
     placa = PlacaComAlarmes()
     resposta = await _ferramentas(placa).call("criar_alarme", {"em_minutos": 10, "rotulo": "  Tirar   o bolo "})
-    assert placa.chamadas == [(ALARM_ADD, {"seconds": 600, "label": "Tirar o bolo"})]
+    assert placa.chamadas == [(ALARM_ADD, {"seconds": 600, "label": "Tirar o bolo", "timer": True})]
     assert resposta["ok"] is True and resposta["numero"] == 1
     assert ":" in resposta["quando"]
 
@@ -147,9 +158,9 @@ def _prompt(alarmes: bool) -> str:
 
 
 def test_prompt_so_promete_alarmes_quando_existem() -> None:
-    assert "criar alarmes, timers e lembretes" in _prompt(True)
+    assert "criar alarmes, timers com contagem regressiva na tela e lembretes" in _prompt(True)
     assert "ainda não consegue tocar música, enviar mensagens nem controlar outros aparelhos" in _prompt(True)
-    assert "criar alarmes, timers e lembretes" not in _prompt(False)
+    assert "criar alarmes, timers com contagem regressiva na tela e lembretes" not in _prompt(False)
     assert "criar alarmes ou lembretes" in _prompt(False)
 
 
@@ -242,3 +253,74 @@ async def test_listar_diz_quando_o_alarme_se_repete() -> None:
     alarmes = (await ferramentas.call("listar_alarmes", {}))["alarmes"]
     assert alarmes[0]["repete"] == "aos sábados e domingos"
     assert "repete" not in alarmes[1]
+
+
+# Timer: prazo em minutos vira contagem regressiva na tela. Quem conta é a placa.
+
+
+def _com_tela(placa: PlacaComAlarmes) -> Tools:
+    return Tools(FUSO, "", device=placa, show_card=placa.mostrar)  # type: ignore[arg-type]
+
+
+async def test_timer_pede_a_contagem_regressiva_e_mostra_o_cartao() -> None:
+    placa = PlacaComAlarmes()
+    resposta = await _com_tela(placa).call("criar_alarme", {"em_minutos": 10, "rotulo": "Bolo"})
+    await asyncio.sleep(0)
+    assert placa.chamadas[0][1]["timer"] is True
+    assert resposta["contagem_na_tela"] is True
+    assert placa.cartoes == [({"view": "timer", "data": {"id": 1}}, None)]  # sem imagem: só existe na tela nativa
+
+
+async def test_alarme_com_horario_nao_e_timer() -> None:
+    placa = PlacaComAlarmes()
+    resposta = await _com_tela(placa).call("criar_alarme", {"quando": "07:00", "repetir": ["seg"]})
+    await asyncio.sleep(0)
+    assert "timer" not in placa.chamadas[0][1] and "contagem_na_tela" not in resposta
+    assert placa.cartoes == []
+
+
+async def test_prazo_de_mais_de_um_dia_e_lembrete_sem_contagem() -> None:
+    placa = PlacaComAlarmes()
+    await _com_tela(placa).call("criar_alarme", {"em_minutos": 3 * 24 * 60})
+    await asyncio.sleep(0)
+    assert "timer" not in placa.chamadas[0][1]
+    assert placa.cartoes == []
+
+
+async def test_um_timer_so_listar_mostra_a_contagem_e_diz_quanto_falta() -> None:
+    placa = PlacaComAlarmes()
+    ferramentas = _com_tela(placa)
+    await ferramentas.call("criar_alarme", {"em_minutos": 9.5})
+    resposta = await ferramentas.call("listar_alarmes", {})
+    await asyncio.sleep(0)
+    assert resposta["alarmes"][0]["timer"] is True and resposta["alarmes"][0]["falta"] == "9 min 30 s"
+    assert placa.cartoes[-1][0] == {"view": "timer", "data": {"id": 1}}
+
+
+async def test_varios_alarmes_aparecem_numa_lista() -> None:
+    placa = PlacaComAlarmes()
+    ferramentas = _com_tela(placa)
+    await ferramentas.call("criar_alarme", {"em_minutos": 5})
+    await ferramentas.call("criar_alarme", {"quando": "07:00", "repetir": ["seg", "ter", "qua", "qui", "sex"], "rotulo": "Acordar…"})
+    await ferramentas.call("listar_alarmes", {})
+    await asyncio.sleep(0)
+    cartao, desenho = placa.cartoes[-1]
+    assert cartao["view"] == "list" and cartao["data"]["title"] == "Alarmes"
+    timer, acordar = cartao["data"]["items"]
+    assert timer["title"] == "Timer"
+    assert acordar == {"title": "Acordar...", "detail": "De segunda a sexta", "value": "07:00"}
+    assert desenho(120, "light").startswith(b"\x89PNG")
+
+
+async def test_sem_alarmes_a_lista_mostra_o_aviso() -> None:
+    placa = PlacaComAlarmes()
+    await _com_tela(placa).call("listar_alarmes", {})
+    await asyncio.sleep(0)
+    assert placa.cartoes[-1][0]["data"] == {"title": "Alarmes", "items": [], "empty": "Não há alarmes marcados."}
+
+
+@pytest.mark.parametrize(
+    ("segundos", "texto"), [(45, "45 s"), (570, "9 min 30 s"), (600, "10 min"), (3600, "1 h"), (7500, "2 h 5 min")]
+)
+def test_tempo_que_falta_falado(segundos: int, texto: str) -> None:
+    assert _left_text(segundos) == texto

@@ -42,7 +42,7 @@ Na internet, qualquer pessoa pode tentar usar a ponte e consumir o limite da sua
 | **Token por placa no WebSocket** | A ponte entrega à placa um token assinado com o segredo e o MAC dela. Sem token válido, a conversa é recusada. |
 | **Lista de placas** (`PLACAS_PERMITIDAS`) | Só os MACs da lista recebem configuração e token. |
 | **HTTPS** | O Caddy obtém o certificado sozinho. Segredo e token nunca trafegam abertos. |
-| **Só os caminhos da placa** | O Caddy encaminha apenas `/xiaozhi/*` e `/saude`. A porta 8000 da ponte não fica exposta na VPS. |
+| **Só os caminhos da placa** | O Caddy encaminha apenas `/xiaozhi/*`, `/boxia/*` e `/saude`. A porta 8000 da ponte não fica exposta na VPS. |
 
 Limites que continuam valendo:
 

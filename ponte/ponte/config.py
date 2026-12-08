@@ -72,6 +72,7 @@ class Config:
     robot_name: str
     owner_name: str
     agenda_urls: tuple[str, ...]
+    agenda_remind_min: int  # aviso antes de cada compromisso (firmware Boxia). 0: sem aviso
     claude_effort: Effort
     public_url: str
     port: int
@@ -102,6 +103,11 @@ class Config:
     @property
     def voices_dir(self) -> Path:
         return ROOT / "vozes"
+
+    @property
+    def photos_dir(self) -> Path:
+        """Pasta da foto de fundo do relógio de repouso (firmware Boxia). Veja docs/foto-de-fundo.md."""
+        return ROOT / "fotos"
 
     @property
     def voice_feminine(self) -> bool:
@@ -252,6 +258,7 @@ def load_config() -> Config:
         robot_name=env("ROBO_NOME", "").strip(),
         owner_name=" ".join(env("SEU_NOME", "").split())[:40],
         agenda_urls=tuple(u.strip() for u in env("AGENDA_ICS", "").replace(" ", ",").split(",") if u.strip()),
+        agenda_remind_min=max(0, min(120, _number(int, "AGENDA_AVISO_MIN", "10"))),
         claude_effort=cast(Effort, effort),
         public_url=public_url,
         port=port,

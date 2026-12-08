@@ -19,14 +19,14 @@ log = logging.getLogger(__name__)
 
 
 class GeminiMode:
-    def __init__(self, cfg: Config) -> None:
+    def __init__(self, cfg: Config, calendar: Calendar | None = None) -> None:
         self._cfg = cfg
         # O Live API só está disponível na versão v1alpha; nas outras a conexão responde 404.
         self._client = genai.Client(api_key=cfg.gemini_api_key, http_options=types.HttpOptions(api_version="v1alpha"))
         log.info("Carregando a voz local, usada só para avisos de erro.")
         self._tts = make_tts(cfg)
-        # Compartilhada entre as conversas, para aproveitar o cache da agenda.
-        self._calendar = Calendar(list(cfg.agenda_urls), cfg.timezone) if cfg.agenda_urls else None
+        # Compartilhada entre as conversas e com a tela de repouso, para aproveitar o cache da agenda.
+        self._calendar = calendar
         # Memória de curto prazo, por placa, só em RAM.
         self._memory = Memory(cfg.memory_min * 60)
         # Pesquisa na internet: uma só para todas as conversas, para o limite por hora valer no total.

@@ -13,6 +13,8 @@ from zoneinfo import ZoneInfo
 from aiohttp import web
 
 from . import __version__
+from .ambient import Ambient
+from .photo import MAX_SIDE, MIN_SIDE
 from .config import Config, normalize_mac
 from .images import IMAGE_PATH, IMAGES
 from .modes import Mode
@@ -28,6 +30,9 @@ def _timezone_offset_min(timezone: str) -> int:
 CONFIG_KEY = web.AppKey("config", Config)
 MODE_KEY = web.AppKey("mode", Mode)
 SESSIONS_KEY = web.AppKey("sessions", dict[str, web.WebSocketResponse])
+AMBIENT_KEY = web.AppKey("ambient", Ambient)
+AMBIENT_PATH = "/boxia/v1/ambient"
+PHOTO_PATH = "/boxia/v1/photo"
 
 
 async def ota(request: web.Request) -> web.Response:
@@ -79,6 +84,38 @@ async def image(request: web.Request) -> web.Response:
     if png is None:
         raise web.HTTPNotFound()
     return web.Response(body=png, content_type="image/png")
+
+
+def _board(request: web.Request) -> str:
+    """Confere se o pedido vem de uma placa autorizada, como no WebSocket, e devolve quem ela é."""
+    cfg = request.app[CONFIG_KEY]
+    device_id = request.headers.get("Device-Id", "")
+    if not cfg.device_allowed(device_id) or not cfg.token_valid(device_id, request.headers.get("Authorization", "")):
+        raise web.HTTPUnauthorized(text="Placa não autorizada.\n")
+    if "Origin" in request.headers:
+        raise web.HTTPForbidden(text="Conexões de navegador não são aceitas.\n")
+    return normalize_mac(device_id) if device_id else (request.remote or "?")
+
+
+async def ambient(request: web.Request) -> web.Response:
+    """Compromissos e clima para a tela de repouso."""
+    device = _board(request)
+    return web.json_response(await request.app[AMBIENT_KEY].data(device, _client_ip(request)))
+
+
+async def photo(request: web.Request) -> web.Response:
+    """Foto de fundo do relógio de repouso, já no tamanho da tela da placa (?w=240&h=240), em RGB565."""
+    _board(request)
+    try:
+        width, height = int(request.query.get("w", "")), int(request.query.get("h", ""))
+    except ValueError:
+        raise web.HTTPBadRequest(text="Informe a largura e a altura da tela em w e h.\n") from None
+    if not (MIN_SIDE <= width <= MAX_SIDE and MIN_SIDE <= height <= MAX_SIDE):
+        raise web.HTTPBadRequest(text=f"A largura e a altura vão de {MIN_SIDE} a {MAX_SIDE} pixels.\n")
+    pixels = await request.app[AMBIENT_KEY].photo.pixels(width, height)
+    if pixels is None:
+        raise web.HTTPNotFound(text="Não há foto de fundo.\n")
+    return web.Response(body=pixels, content_type="application/octet-stream")
 
 
 async def activate(_: web.Request) -> web.Response:
@@ -144,15 +181,18 @@ def _is_public(address: str) -> bool:
         return False
 
 
-def build_app(cfg: Config, mode: Mode) -> web.Application:
+def build_app(cfg: Config, mode: Mode, ambient_data: Ambient | None = None) -> web.Application:
     app = web.Application()
     app[CONFIG_KEY] = cfg
     app[MODE_KEY] = mode
+    app[AMBIENT_KEY] = ambient_data or Ambient(cfg, None)
     app[SESSIONS_KEY] = {}
     app.router.add_post(cfg.ota_path, ota)
     app.router.add_get(cfg.ota_path, ota_health)
     app.router.add_post(f"{cfg.ota_path}activate", activate)
     app.router.add_get("/xiaozhi/v1/", websocket)
+    app.router.add_get(AMBIENT_PATH, ambient)
+    app.router.add_get(PHOTO_PATH, photo)
     app.router.add_get("/saude", health)
     app.router.add_get(IMAGE_PATH + "{token}.png", image)
     return app

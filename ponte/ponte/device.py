@@ -30,6 +30,11 @@ PREVIEW_IMAGE = "self.screen.preview_image"
 ALARM_ADD = "self.boxia.alarm.add"
 ALARM_LIST = "self.boxia.alarm.list"
 ALARM_CANCEL = "self.boxia.alarm.cancel"
+# Economia de bateria do firmware Boxia: quando a tela escurece e quando a placa desliga sozinha.
+POWER_SAVING = "self.boxia.power.saving"
+POWER_OFF = "self.boxia.power.off"
+# Aparência do relógio de repouso do firmware Boxia: mostrador e fundo.
+CLOCK_STYLE = "self.boxia.clock.style"
 
 # Ferramentas padrão do firmware XiaoZhi, assumidas enquanto a placa ainda não respondeu à lista.
 # Chamar uma que a placa não tenha só devolve erro, e o modelo explica à pessoa.
@@ -63,6 +68,11 @@ class DeviceTools:
     def can_show_images(self) -> bool:
         """Tela colorida com suporte a imagem. OLED monocromático não recebe cartões."""
         return PREVIEW_IMAGE in self.tools and not self.screen.get("monochrome", False)
+
+    @property
+    def waiting(self) -> bool:
+        """A placa ainda não respondeu à lista de ferramentas, nem o prazo dela venceu."""
+        return not self._ready.is_set()
 
     @property
     def known(self) -> bool:
