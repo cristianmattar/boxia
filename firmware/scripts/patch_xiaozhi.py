@@ -81,7 +81,7 @@ def main() -> None:
     # Código do Boxia, fonte dos números, idioma pt-BR e coleção de emojis grandes.
     patch(root, "main/CMakeLists.txt", [
         ('set(SOURCES "audio/audio_codec.cc"',
-         'set(SOURCES "boxia/boxia_ui.cc"\n            "boxia/font_boxia_numbers_60.c"\n            "audio/audio_codec.cc"'),
+         'set(SOURCES "boxia/boxia_ui.cc"\n            "boxia/font_boxia_numbers_60.c"\n            "boxia/font_boxia_numbers_40.c"\n            "audio/audio_codec.cc"'),
         ('''    set(BOARD_DIR "spotpear/sp-esp32-s3-1.54-muma")
     set(BUILTIN_TEXT_FONT font_noto_sans_basic_16_4)
     set(BUILTIN_ICON_FONT font_material_symbols_16_4)
@@ -138,10 +138,12 @@ def main() -> None:
         } else if (strcmp(type->valuestring, "alert") == 0) {'''),
     ])
 
-    # A ponte descobre pelo hello que a placa tem as telas do Boxia.
+    # A ponte descobre pelo hello que a placa tem as telas do Boxia, e em qual versão. A versão sobe
+    # quando o firmware ganha telas novas: 2 trouxe valor, lista, texto e a contagem regressiva.
     patch(root, "main/protocols/websocket_protocol.cc", [
         ('    cJSON_AddBoolToObject(features, "mcp", true);',
-         '    cJSON_AddBoolToObject(features, "mcp", true);\n    cJSON_AddBoolToObject(features, "boxia_ui", true);'),
+         '    cJSON_AddBoolToObject(features, "mcp", true);\n    cJSON_AddBoolToObject(features, "boxia_ui", true);\n'
+         '    cJSON_AddNumberToObject(features, "boxia_ui_version", 2);'),
     ])
 
     # Só a palavra de ativação principal ("Hi, ESP"): a segunda dobrava os disparos falsos.

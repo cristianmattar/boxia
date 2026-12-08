@@ -1,4 +1,5 @@
-// Boxia: telas nativas sobre o firmware XiaoZhi (relógio, clima, agenda e relógio de repouso).
+// Boxia: telas nativas sobre o firmware XiaoZhi (relógio, clima, agenda, placar, valor, lista, texto,
+// contagem regressiva e relógio de repouso).
 //
 // A ponte do Boxia envia {"type":"boxia","view":"...","data":{...}} e esta camada desenha o cartão
 // em tela cheia, por cima da interface original (lv_layer_top), sem alterar o LcdDisplay.
@@ -49,13 +50,16 @@ public:
     bool IsCardVisible() const { return visible_; }
 
 private:
-    enum class View { kNone, kClock, kWeather, kAgenda, kLevel, kScore, kAlarm, kAmbient };
+    enum class View {
+        kNone, kClock, kWeather, kAgenda, kLevel, kScore, kValue, kList, kText, kTimer, kAlarm, kAmbient
+    };
 
     struct Alarm {
         int id;
         time_t at;  // no relógio da placa
         std::string label;
         int days = 0;  // bits 0 a 6: segunda a domingo. 0: toca uma vez só
+        bool timer = false;  // timer: a contagem regressiva aparece na tela
     };
 
     BoxiaUi() = default;
@@ -67,12 +71,20 @@ private:
     void BuildAgenda(const cJSON* data);
     void BuildLevel(const cJSON* data);
     void BuildScore(const cJSON* data);
+    void BuildValue(const cJSON* data);
+    void BuildList(const cJSON* data);
+    void BuildText(const cJSON* data);
+    void BuildTimer(const Alarm& timer);
+    void UpdateCountdown();
+    bool FindTimer(int id, Alarm* found);
+    lv_obj_t* Header(const char* title);
+    lv_obj_t* ScrollColumn(int32_t top);
     void ApplyLevel(int value, bool final);
     static void OnSliderEvent(lv_event_t* e);
     void UpdateClock();
     void ApplyConfig(const cJSON* data);
     void RegisterTools();
-    int AddAlarm(int seconds, const std::string& label, int days);
+    int AddAlarm(int seconds, const std::string& label, int days, bool timer);
     std::string ListAlarms();
     int CancelAlarm(int id);
     void LoadAlarms();
@@ -90,6 +102,8 @@ private:
     lv_color_t Background() const;
     const lv_font_t* TextFont() const;
     const lv_font_t* BigFont() const;
+    const lv_font_t* NumberFont(const char* text, int32_t max_width, bool big = true) const;
+    lv_color_t Trend(const char* trend) const;
     const lv_img_dsc_t* Icon(const char* name) const;
 
     static void OnTouchRead(lv_indev_t* indev, lv_indev_data_t* data);
@@ -103,6 +117,12 @@ private:
     lv_obj_t* date_label_ = nullptr;
     lv_obj_t* slider_ = nullptr;
     lv_obj_t* level_label_ = nullptr;
+    // Contagem regressiva de um timer, no cartão dele ou no relógio de repouso.
+    lv_obj_t* countdown_label_ = nullptr;
+    int countdown_id_ = 0;
+    int countdown_left_ = -1;  // segundos mostrados por último
+    int32_t countdown_width_ = 0;
+    bool countdown_big_ = true;
     bool level_is_volume_ = true;
     lv_timer_t* hide_timer_ = nullptr;
     lv_timer_t* tick_timer_ = nullptr;
