@@ -101,7 +101,7 @@ O firmware oficial mostra os cartões pequenos e por pouco tempo, e o toque só 
 
 - Cartões nativos em tela cheia, nas cores do tema.
 - Agenda que rola com o dedo.
-- Relógio de repouso quando o robô está parado, com o clima e o próximo compromisso. São três mostradores e sete fundos, que você troca por voz ou pelo menu do relógio. Um dos fundos é uma [foto sua](docs/foto-de-fundo.md).
+- Relógio de repouso quando o robô está parado, com o clima e o próximo compromisso. São três mostradores e oito fundos, que você troca por voz ou pelo menu do relógio. Dois dos fundos são [fotos suas](docs/foto-de-fundo.md).
 - Atalho para o relógio: arrastar o dedo na tela do robô encerra a conversa e volta para o relógio na hora.
 - Menu no relógio: segurar o dedo nele abre o jogo, o modo silencioso, a aparência, o volume e o brilho.
 - Porcentagem da bateria na barra de status, no lugar do ícone. Durante a carga, um raio aparece ao lado do número.

@@ -40,7 +40,8 @@ class SpeechToText:
         segments, _ = self._model.transcribe(
             audio,
             language=self._language,
-            beam_size=1,
+            beam_size=5,
+            temperature=0.0,  # sem novas tentativas: num áudio ruidoso elas multiplicam a espera
             condition_on_previous_text=False,
             vad_filter=False,
         )

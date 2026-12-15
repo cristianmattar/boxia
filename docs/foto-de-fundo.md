@@ -10,7 +10,7 @@ Com o [firmware Boxia](../firmware/README.md), o relógio de repouso aceita uma 
 ## Passo a passo
 
 1. **Prepare a imagem.** A tela é quadrada (240 × 240 pixels na Spotpear 1.54"). A ponte corta a imagem pelo centro, então o ideal é já deixá-la quadrada, com pelo menos 480 × 480 pixels. Veja as [dicas](#dicas-para-a-foto-ficar-boa) abaixo.
-2. **Salve com o nome `fundo`** na pasta `ponte/fotos`, por exemplo `ponte/fotos/fundo.jpg`. As extensões aceitas são `.jpg`, `.jpeg`, `.png` e `.webp`. Só um arquivo é usado: se houver mais de um, vale o primeiro nessa ordem.
+2. **Salve com o nome `fundo`** na pasta `ponte/fotos`, por exemplo `ponte/fotos/fundo.jpg`. As extensões aceitas são `.jpg`, `.jpeg`, `.png` e `.webp`. Para ter uma segunda foto, salve-a como `fundo2`: ela aparece como **Foto 2**. Se o mesmo nome existir com mais de uma extensão, vale a primeira nessa ordem.
 3. **Na primeira vez, recrie o container** para ele enxergar a pasta: na pasta `ponte`, rode `docker compose up -d`. Nas próximas trocas de foto isso não é necessário. Quem roda a ponte sem Docker não precisa reiniciar nada.
 4. **Espere a placa buscar a foto.** Ela consulta a ponte a cada 10 minutos, fora das conversas. Para não esperar, desligue e ligue a placa: a foto chega cerca de meio minuto depois.
 5. **Escolha o fundo.** Diga "coloca a foto no fundo do relógio". Ou segure o dedo no relógio de repouso para abrir o menu, toque em **Aparência**, arraste para cima ou para baixo até aparecer **Fundo: Foto** e toque para concluir.
@@ -33,7 +33,7 @@ A pasta `fotos` vai junto no `rsync` da [fase 3](fase-3-vps.md). O `deploy/Caddy
 
 - O conteúdo de `ponte/fotos` é ignorado pelo Git: a sua foto não vai para o repositório.
 - A foto só é entregue a uma placa autorizada, com o mesmo token do WebSocket. Navegadores e aparelhos sem o token recebem uma recusa.
-- A foto fica na memória da placa e some quando ela desliga. Ao ligar, a placa busca de novo.
+- A placa guarda uma cópia da foto, que continua nela depois de desligar. Para apagar a cópia, apague o arquivo na ponte e espere a próxima consulta.
 
 ## Como funciona
 

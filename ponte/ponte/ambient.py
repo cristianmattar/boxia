@@ -11,8 +11,8 @@ Formato da resposta:
 
 `in` são os segundos até o compromisso começar: a placa soma ao próprio relógio, sem depender de
 fuso. `events` e `weather` só aparecem quando a consulta deu certo: sem a chave, a placa mantém o
-que já tinha. `agenda` falso diz que não há agenda configurada. `photo` identifica a foto de fundo
-(veja photo.py) e só aparece quando há uma: a placa busca a imagem quando esse valor muda.
+que já tinha. `agenda` falso diz que não há agenda configurada. `photo` e `photo2` identificam as fotos de fundo
+(veja photo.py) e só aparecem quando elas existem: a placa busca a imagem quando o valor muda.
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ from .assistant.calendar import Calendar
 from .assistant.tools import Tools
 from .assistant.views import screen_text
 from .config import Config
-from .photo import Photo
+from .photo import NAMES, Photo
 
 log = logging.getLogger(__name__)
 
@@ -53,7 +53,7 @@ class Ambient:
     def __init__(self, cfg: Config, calendar: Calendar | None) -> None:
         self._cfg = cfg
         self._calendar = calendar
-        self.photo = Photo(cfg.photos_dir)
+        self.photos = tuple(Photo(cfg.photos_dir, name) for name in NAMES)
         # Clima por local: o IP público da placa (CIDADE_PADRAO=auto) ou "" para a cidade fixa.
         self._weather: dict[str, tuple[float, dict[str, Any] | None]] = {}
         self._seen: set[str] = set()
@@ -73,9 +73,9 @@ class Ambient:
         weather = await self._weather_now(client_ip)
         if weather is not None:
             result["weather"] = weather
-        photo = self.photo.version()
-        if photo:
-            result["photo"] = photo
+        for key, photo in zip(("photo", "photo2"), self.photos, strict=True):
+            if version := photo.version():
+                result[key] = version
         return result
 
     async def _events(self) -> list[dict[str, Any]] | None:

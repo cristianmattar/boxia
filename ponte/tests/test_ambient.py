@@ -224,7 +224,22 @@ async def test_dados_da_tela_de_repouso_avisam_da_foto(carregar_config: Callable
     ambiente = Ambient(carregar_config(), None)
     assert "photo" not in await ambiente.data(MAC, "127.0.0.1")
     Image.new("RGB", (64, 64), (0, 0, 0)).save(pasta_de_fotos / "fundo.webp")
-    assert (await ambiente.data(MAC, "127.0.0.1"))["photo"] == ambiente.photo.version() != ""
+    assert (await ambiente.data(MAC, "127.0.0.1"))["photo"] == ambiente.photos[0].version() != ""
+    assert "photo2" not in await ambiente.data(MAC, "127.0.0.1")
+    Image.new("RGB", (64, 64), (9, 9, 9)).save(pasta_de_fotos / "fundo2.png")
+    assert (await ambiente.data(MAC, "127.0.0.1"))["photo2"] == ambiente.photos[1].version() != ""
+
+
+async def test_a_segunda_foto_e_entregue_pelo_numero(cliente: tuple[Cliente, Config], pasta_de_fotos: Path) -> None:
+    http, cfg = cliente
+    cabecalhos = {"Device-Id": MAC, "Authorization": f"Bearer {cfg.device_token(MAC)}"}
+    Image.new("RGB", (64, 64), (255, 0, 0)).save(pasta_de_fotos / "fundo.png")
+    Image.new("RGB", (64, 64), (0, 255, 0)).save(pasta_de_fotos / "fundo2.png")
+    for numero, cor in (("1", (248, 0, 0)), ("2", (0, 252, 0))):
+        resposta = await http.get(PHOTO_PATH, params={"w": "32", "h": "32", "n": numero}, headers=cabecalhos)
+        assert _pixel(await resposta.read(), 32, 5, 5) == cor
+    for numero in ("0", "3", "x"):
+        assert (await http.get(PHOTO_PATH, params={"w": "32", "h": "32", "n": numero}, headers=cabecalhos)).status == 400
 
 
 async def test_placa_autenticada_baixa_a_foto_no_tamanho_da_tela(cliente: tuple[Cliente, Config], pasta_de_fotos: Path) -> None:
