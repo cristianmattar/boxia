@@ -104,7 +104,7 @@ async def ambient(request: web.Request) -> web.Response:
 
 
 async def photo(request: web.Request) -> web.Response:
-    """Foto de fundo do relógio de repouso, já no tamanho da tela da placa (?w=240&h=240), em RGB565."""
+    """Foto de fundo do relógio de repouso, já no tamanho da tela da placa (?w=240&h=240), em RGB565. `n`: 1 ou 2."""
     _board(request)
     try:
         width, height = int(request.query.get("w", "")), int(request.query.get("h", ""))
@@ -112,7 +112,11 @@ async def photo(request: web.Request) -> web.Response:
         raise web.HTTPBadRequest(text="Informe a largura e a altura da tela em w e h.\n") from None
     if not (MIN_SIDE <= width <= MAX_SIDE and MIN_SIDE <= height <= MAX_SIDE):
         raise web.HTTPBadRequest(text=f"A largura e a altura vão de {MIN_SIDE} a {MAX_SIDE} pixels.\n")
-    pixels = await request.app[AMBIENT_KEY].photo.pixels(width, height)
+    photos = request.app[AMBIENT_KEY].photos
+    number = request.query.get("n", "1")
+    if number not in {str(i + 1) for i in range(len(photos))}:
+        raise web.HTTPBadRequest(text=f"O número da foto vai de 1 a {len(photos)}.\n")
+    pixels = await photos[int(number) - 1].pixels(width, height)
     if pixels is None:
         raise web.HTTPNotFound(text="Não há foto de fundo.\n")
     return web.Response(body=pixels, content_type="application/octet-stream")

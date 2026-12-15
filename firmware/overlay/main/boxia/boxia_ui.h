@@ -125,8 +125,11 @@ private:
     static void AmbientTask(void* arg);
     int FetchAmbient();
     void ApplyAmbient(const cJSON* data);
-    bool FetchPhoto(const std::string& base, const std::string& token, const std::string& version);
-    lv_obj_t* BuildPhoto();
+    bool FetchPhoto(int slot, const std::string& base, const std::string& token, const std::string& version);
+    void LoadPhotos();
+    void ShowPhoto(int slot, uint8_t* pixels, int width, int height, const std::string& version);
+    lv_obj_t* BuildPhoto(int slot);
+    int PhotoSlot() const;
     void RefreshAmbient();
     void RebuildAmbient(bool animate);
     bool BuildFace(const Alarm* timer);
@@ -254,13 +257,18 @@ private:
     const Palette* palette_ = nullptr;  // fundo em degradê do cartão na tela. nullptr: cores do tema
     bool date_short_ = false;  // a data do relógio leva o dia da semana abreviado, numa linha só
 
-    // Fundo de foto: a imagem vem da ponte já no tamanho da tela (RGB565) e fica na memória externa.
+    // Fundos de foto: as imagens vêm da ponte já no tamanho da tela (RGB565) e ficam na memória externa,
+    // com uma cópia permanente na flash (boxia_photo_store).
     // Só a tarefa da tela de repouso escreve aqui, com a tela travada; o desenho lê na tarefa do LVGL.
+    static constexpr int kPhotoCount = 2;
+    struct Photo {
+        uint8_t* data = nullptr;
+        lv_image_dsc_t dsc = {};
+        bool ready = false;
+        std::string version;  // identificação da foto que está na memória
+    };
     TaskHandle_t ambient_task_ = nullptr;
-    uint8_t* photo_data_ = nullptr;
-    lv_image_dsc_t photo_dsc_ = {};
-    bool photo_ready_ = false;
-    std::string photo_version_;  // identificação da foto que está na memória
+    Photo photos_[kPhotoCount];
 
     // Desligar por voz. 0: nenhum pedido. Acima disso, conta as conferências desde o pedido.
     std::atomic<int> power_off_ticks_{0};

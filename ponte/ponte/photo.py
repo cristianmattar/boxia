@@ -1,6 +1,7 @@
 """Foto de fundo do relógio de repouso (firmware Boxia).
 
-A pessoa deixa uma imagem chamada `fundo` (JPG, PNG ou WebP) na pasta `fotos` da ponte. A placa
+A pessoa deixa uma imagem chamada `fundo` e, se quiser, outra `fundo2` (JPG, PNG ou WebP) na pasta
+`fotos` da ponte. A placa
 descobre que ela existe pelos dados da tela de repouso e busca a imagem já no tamanho da tela dela,
 pronta para desenhar: pixels RGB565, dois bytes por pixel (o menos significativo primeiro), linha a
 linha. Assim a placa não precisa decodificar JPG nem redimensionar nada.
@@ -20,7 +21,7 @@ from PIL import Image, ImageOps
 
 log = logging.getLogger(__name__)
 
-NAME = "fundo"
+NAMES = ("fundo", "fundo2")  # os fundos `foto` e `foto_2` da placa
 EXTENSIONS = (".jpg", ".jpeg", ".png", ".webp")
 MIN_SIDE = 32
 MAX_SIDE = 480
@@ -40,7 +41,8 @@ def to_rgb565(image: Image.Image, width: int, height: int) -> bytes:
 
 
 class Photo:
-    def __init__(self, folder: Path) -> None:
+    def __init__(self, folder: Path, name: str = NAMES[0]) -> None:
+        self._name = name
         self._folder = folder
         self._cache: tuple[str, int, int, bytes] | None = None
         self._bad = ""  # versão que não pôde ser lida, para não tentar (nem avisar) a cada busca
@@ -48,7 +50,7 @@ class Photo:
 
     def _file(self) -> Path | None:
         for extension in EXTENSIONS:
-            path = self._folder / (NAME + extension)
+            path = self._folder / (self._name + extension)
             if path.is_file():
                 return path
         return None

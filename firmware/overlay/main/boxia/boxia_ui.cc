@@ -7,6 +7,8 @@
 // - o tempo de exibição pausa enquanto o dedo está na tela.
 #include "boxia_ui.h"
 
+#include "boxia_photo_store.h"
+
 #include <esp_heap_caps.h>
 #include <esp_log.h>
 #include <freertos/FreeRTOS.h>
@@ -98,10 +100,10 @@ enum MenuAction { kMenuNone, kMenuGame, kMenuSilent, kMenuLook, kMenuVolume, kMe
 enum Face { kFaceFull, kFaceSimple, kFaceAgenda, kFaceCount };
 const char* const kFaceNames[] = {"completo", "simples", "agenda"};
 const char* const kFaceLabels[] = {"Completo", "Simples", "Agenda"};
-const char* const kBackgroundNames[] = {"tema", "noite", "aurora", "por_do_sol", "floresta", "retrowave", "foto"};
-const char* const kBackgroundLabels[] = {"Tema", "Noite", "Aurora", "Pôr do sol", "Floresta", "Retrowave", "Foto"};
-constexpr int kBackgroundCount = 7;
-constexpr int kBackgroundPhoto = 6;  // a foto que a pessoa deixou na ponte. Sem ela, valem as cores do tema
+const char* const kBackgroundNames[] = {"tema", "noite", "aurora", "por_do_sol", "floresta", "retrowave", "foto", "foto_2"};
+const char* const kBackgroundLabels[] = {"Tema", "Noite", "Aurora", "Pôr do sol", "Floresta", "Retrowave", "Foto", "Foto 2"};
+constexpr int kBackgroundCount = 8;
+constexpr int kBackgroundPhoto = 6;  // daqui em diante, as fotos que a pessoa deixou na ponte. Sem elas, valem as cores do tema
 
 const char* const kWeekdaysShort[] = {"Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"};
 const char* const kWeekdays[] = {"Domingo", "Segunda-feira", "Terça-feira", "Quarta-feira",
@@ -890,9 +892,10 @@ void BoxiaUi::RegisterTools() {
         [this](const PropertyList& properties) -> ReturnValue { return Silent(properties["enabled"].value<int>()); });
     mcp.AddTool("self.boxia.clock.style",
         "Read or change the look of the idle clock, and show a preview of it. `face`: completo, simples or "
-        "agenda. `background`: tema, noite, aurora, por_do_sol, floresta, retrowave or foto (the picture the "
-        "bridge serves; until it arrives the theme colors are used). An empty value keeps the current one. "
-        "Returns the look in effect as JSON: face, background, photo (true when the picture is on the board) and "
+        "agenda. `background`: tema, noite, aurora, por_do_sol, floresta, retrowave, foto or foto_2 (the pictures "
+        "the bridge serves; until they arrive the theme colors are used). An empty value keeps the current one. "
+        "Returns the look in effect as JSON: face, background, photo (true when the chosen picture, or the "
+        "first one, is on the board) and "
         "touch (true when the board has a touch screen).",
         PropertyList({
             Property("face", kPropertyTypeString, std::string("")),
@@ -1195,12 +1198,14 @@ void BoxiaUi::BuildClock(bool ambient) {
             {0x052E16, 0x166534, 0xFFFFFF, 0xB7D3C0, 0xBEF264},  // floresta
             {0x1B0B3A, 0xB5179E, 0xFFFFFF, 0xE9C6F5, 0x4CC9F0},  // retrowave
             {0x000000, 0x000000, 0xFFFFFF, 0xE8E8EE, 0xFDE68A},  // foto: só as cores do texto
+            {0x000000, 0x000000, 0xFFFFFF, 0xE8E8EE, 0xFDE68A},  // foto 2
         };
         // Fundo de foto sem a foto na placa (a ponte ainda não mandou, ou ela foi apagada): cores do tema.
-        bool photo = background_ == kBackgroundPhoto && photo_ready_;
-        palette_ = background_ > 0 && (background_ != kBackgroundPhoto || photo) ? &kPalettes[background_] : nullptr;
+        const int slot = PhotoSlot();
+        bool photo = slot >= 0 && photos_[slot].ready;
+        palette_ = background_ > 0 && (slot < 0 || photo) ? &kPalettes[background_] : nullptr;
         if (photo) {
-            shade = BuildPhoto();
+            shade = BuildPhoto(slot);
         }
         time_t now = time(nullptr);
         struct tm local;
@@ -1321,6 +1326,7 @@ void BoxiaUi::UpdateClock() {
 
 void BoxiaUi::AmbientTask(void* arg) {
     auto* self = static_cast<BoxiaUi*>(arg);
+    self->LoadPhotos();
     int wait_s = kAmbientFirstS;
     while (true) {
         // Espera o tempo combinado, ou menos se pedirem os dados já (escolheram o fundo de foto).
@@ -1385,24 +1391,28 @@ int BoxiaUi::FetchAmbient() {
     }
     ApplyAmbient(root);
     int next_s = LV_CLAMP(60, Number(root, "next_s", kAmbientDefaultS), 3600);
-    const std::string photo = String(root, "photo");
+    const std::string versions[kPhotoCount] = {String(root, "photo"), String(root, "photo2")};
     cJSON_Delete(root);
-    if (photo.empty()) {
-        if (photo_ready_) {  // a foto saiu da ponte: o fundo volta para as cores do tema
-            DisplayLockGuard lock(Board::GetInstance().GetDisplay());
-            photo_ready_ = false;
-            photo_version_.clear();
-            ambient_dirty_.store(true);
-            ESP_LOGI(TAG, "Foto de fundo removida");
+    for (int slot = 0; slot < kPhotoCount; ++slot) {
+        Photo& photo = photos_[slot];
+        if (versions[slot].empty()) {
+            if (photo.ready) {  // a foto saiu da ponte: o fundo volta para as cores do tema
+                DisplayLockGuard lock(Board::GetInstance().GetDisplay());
+                photo.ready = false;
+                photo.version.clear();
+                ambient_dirty_.store(true);
+                ESP_LOGI(TAG, "Foto de fundo %d removida", slot + 1);
+            }
+            photo_store::Erase(slot);
+        } else if (versions[slot] != photo.version && !FetchPhoto(slot, base, token, versions[slot])) {
+            next_s = std::min(next_s, kAmbientFailS);
         }
-    } else if (photo != photo_version_ && !FetchPhoto(base, token, photo)) {
-        return std::min(next_s, kAmbientFailS);
     }
     return next_s;
 }
 
 // Busca a foto de fundo já no tamanho desta tela: largura x altura pixels RGB565, sem cabeçalho.
-bool BoxiaUi::FetchPhoto(const std::string& base, const std::string& token, const std::string& version) {
+bool BoxiaUi::FetchPhoto(int slot, const std::string& base, const std::string& token, const std::string& version) {
     Display* display = Board::GetInstance().GetDisplay();
     if (display == nullptr || display->width() <= 0 || display->height() <= 0) {
         return false;
@@ -1420,8 +1430,8 @@ bool BoxiaUi::FetchPhoto(const std::string& base, const std::string& token, cons
     if (!token.empty()) {
         http->SetHeader("Authorization", token.find(' ') == std::string::npos ? "Bearer " + token : token);
     }
-    char query[48];
-    snprintf(query, sizeof(query), "/boxia/v1/photo?w=%d&h=%d", width, height);
+    char query[64];
+    snprintf(query, sizeof(query), "/boxia/v1/photo?w=%d&h=%d&n=%d", width, height, slot + 1);
     if (!http->Open("GET", base + query)) {
         ESP_LOGW(TAG, "Foto de fundo: a ponte não respondeu");
         return false;
@@ -1453,37 +1463,66 @@ bool BoxiaUi::FetchPhoto(const std::string& base, const std::string& token, cons
         ESP_LOGW(TAG, "Foto de fundo: chegaram %d de %d bytes", static_cast<int>(got), static_cast<int>(size));
         return false;
     }
+    ESP_LOGI(TAG, "Foto de fundo %d recebida: %d x %d", slot + 1, width, height);
+    photo_store::Save(slot, incoming, width, height, version);
+    ShowPhoto(slot, incoming, width, height, version);
+    return true;
+}
+
+// Ao ligar, usa as fotos guardadas na placa, sem esperar a ponte.
+void BoxiaUi::LoadPhotos() {
+    Display* display = Board::GetInstance().GetDisplay();
+    if (display == nullptr || display->width() <= 0 || display->height() <= 0) {
+        return;
+    }
+    for (int slot = 0; slot < kPhotoCount; ++slot) {
+        std::string version;
+        uint8_t* pixels = photo_store::Load(slot, display->width(), display->height(), &version);
+        if (pixels != nullptr) {
+            ShowPhoto(slot, pixels, display->width(), display->height(), version);
+            ESP_LOGI(TAG, "Foto de fundo %d lida da placa", slot + 1);
+        }
+    }
+}
+
+// Passa a usar a foto recebida. A área de memória dela fica com a tela.
+void BoxiaUi::ShowPhoto(int slot, uint8_t* pixels, int width, int height, const std::string& version) {
+    const size_t size = static_cast<size_t>(width) * height * 2;
+    Photo& photo = photos_[slot];
     {
-        DisplayLockGuard lock(display);
-        if (photo_data_ == nullptr) {
-            photo_data_ = incoming;
-            incoming = nullptr;
-            photo_dsc_.header.magic = LV_IMAGE_HEADER_MAGIC;
-            photo_dsc_.header.cf = LV_COLOR_FORMAT_RGB565;
-            photo_dsc_.header.w = width;
-            photo_dsc_.header.h = height;
-            photo_dsc_.header.stride = width * 2;
-            photo_dsc_.data_size = size;
-            photo_dsc_.data = photo_data_;
+        DisplayLockGuard lock(Board::GetInstance().GetDisplay());
+        if (photo.data == nullptr) {
+            photo.data = pixels;
+            pixels = nullptr;
+            photo.dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
+            photo.dsc.header.cf = LV_COLOR_FORMAT_RGB565;
+            photo.dsc.header.w = width;
+            photo.dsc.header.h = height;
+            photo.dsc.header.stride = width * 2;
+            photo.dsc.data_size = size;
+            photo.dsc.data = photo.data;
         } else {
             // O tamanho da tela não muda, então a área é a mesma. O firmware roda sem cache de imagens
             // (LV_CACHE_DEF_SIZE=0): o próximo desenho já lê os pixels novos.
-            memcpy(photo_data_, incoming, size);
+            memcpy(photo.data, pixels, size);
         }
-        photo_ready_ = true;
-        photo_version_ = version;
+        photo.ready = true;
+        photo.version = version;
         ambient_dirty_.store(true);
     }
-    heap_caps_free(incoming);
-    ESP_LOGI(TAG, "Foto de fundo recebida: %d x %d", width, height);
-    return true;
+    heap_caps_free(pixels);
+}
+
+// Qual das fotos é o fundo escolhido. -1: nenhuma.
+int BoxiaUi::PhotoSlot() const {
+    return background_ >= kBackgroundPhoto ? background_ - kBackgroundPhoto : -1;
 }
 
 // Foto de fundo e, por cima dela, a sombra que mantém o texto legível. Devolve a sombra, que cobre
 // a tela inteira: o relógio simples troca por uma faixa só no alto.
-lv_obj_t* BoxiaUi::BuildPhoto() {
+lv_obj_t* BoxiaUi::BuildPhoto(int slot) {
     lv_obj_t* image = lv_image_create(root_);
-    lv_image_set_src(image, &photo_dsc_);
+    lv_image_set_src(image, &photos_[slot].dsc);
     lv_obj_center(image);
     lv_obj_t* shade = lv_obj_create(root_);
     Plain(shade);
@@ -1937,13 +1976,14 @@ std::string BoxiaUi::ClockStyle(const std::string& face, const std::string& back
         Enter(root_, 0);
         idle_ms_ = 0;
     }
-    if (background_ == kBackgroundPhoto && !photo_ready_ && ambient_task_ != nullptr) {
+    const int slot = PhotoSlot();
+    if (slot >= 0 && !photos_[slot].ready && ambient_task_ != nullptr) {
         xTaskNotifyGive(ambient_task_);  // a foto ainda não chegou: busca na ponte sem esperar a próxima rodada
     }
     // `touch` diz à ponte se vale ensinar a troca pelo dedo: numa placa sem toque ela não cita o gesto.
     char text[128];
     snprintf(text, sizeof(text), "{\"face\":\"%s\",\"background\":\"%s\",\"photo\":%s,\"touch\":%s}",
-             kFaceNames[face_], kBackgroundNames[background_], photo_ready_ ? "true" : "false",
+             kFaceNames[face_], kBackgroundNames[background_], photos_[std::max(slot, 0)].ready ? "true" : "false",
              touch_reader_ ? "true" : "false");
     return text;
 }
@@ -1967,10 +2007,9 @@ void BoxiaUi::OnAmbientGesture(lv_dir_t direction) {
         edit_hint_ = std::string("Mostrador: ") + kFaceLabels[face_];
     } else if (direction == LV_DIR_TOP || direction == LV_DIR_BOTTOM) {
         int step = direction == LV_DIR_TOP ? 1 : kBackgroundCount - 1;
-        background_ = (background_ + step) % kBackgroundCount;
-        if (background_ == kBackgroundPhoto && !photo_ready_) {
-            background_ = (background_ + step) % kBackgroundCount;  // sem foto na placa, a opção não aparece
-        }
+        do {
+            background_ = (background_ + step) % kBackgroundCount;
+        } while (PhotoSlot() >= 0 && !photos_[PhotoSlot()].ready);  // sem a foto na placa, a opção não aparece
         edit_hint_ = std::string("Fundo: ") + kBackgroundLabels[background_];
     } else {
         return;

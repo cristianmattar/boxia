@@ -81,7 +81,7 @@ def main() -> None:
     # Código do Boxia, fonte dos números, idioma pt-BR e coleção de emojis grandes.
     patch(root, "main/CMakeLists.txt", [
         ('set(SOURCES "audio/audio_codec.cc"',
-         'set(SOURCES "boxia/boxia_ui.cc"\n            "boxia/boxia_game.cc"\n            "boxia/font_boxia_numbers_60.c"\n            "boxia/font_boxia_numbers_40.c"\n            "audio/audio_codec.cc"'),
+         'set(SOURCES "boxia/boxia_ui.cc"\n            "boxia/boxia_game.cc"\n            "boxia/boxia_photo_store.cc"\n            "boxia/font_boxia_numbers_60.c"\n            "boxia/font_boxia_numbers_40.c"\n            "audio/audio_codec.cc"'),
         ('''    set(BOARD_DIR "spotpear/sp-esp32-s3-1.54-muma")
     set(BUILTIN_TEXT_FONT font_noto_sans_basic_16_4)
     set(BUILTIN_ICON_FONT font_material_symbols_16_4)

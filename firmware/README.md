@@ -12,7 +12,7 @@ Uma derivação pequena do [XiaoZhi ESP32](https://github.com/78/xiaozhi-esp32) 
 | Rosto de 32 px | **Rosto de 128 px** e ícones de clima no mesmo estilo |
 | Tela parada quando ocioso | **Relógio de repouso** depois de 20 segundos sem conversa, com o clima e o próximo compromisso; tocar nele acorda o robô |
 | Para sair da tela do robô, só esperando | **Atalho para o relógio**: arrastar o dedo na tela do robô encerra a conversa e mostra o relógio na hora |
-| Uma aparência só | **Três mostradores e sete fundos** para o relógio de repouso, trocados por voz ou pelo menu do relógio. Um dos fundos é uma [foto sua](../docs/foto-de-fundo.md) |
+| Uma aparência só | **Três mostradores e oito fundos** para o relógio de repouso, trocados por voz ou pelo menu do relógio. Dois dos fundos são [fotos suas](../docs/foto-de-fundo.md) |
 | Sem aviso da agenda | **Aviso de compromisso**: a placa toca e mostra o compromisso minutos antes de ele começar, mesmo sem conversa |
 | Sem jogos | **Jogo de quebrar blocos**, jogado com o dedo, aberto por voz |
 | Sem modo silencioso | **Modo silencioso**: o aviso de compromisso aparece sem tocar, e o relógio de repouso mostra o ícone de som desligado |
@@ -187,7 +187,7 @@ O canto do menu mostra a carga da bateria em porcentagem. Um toque fora dos iten
 | `simples` | Só a hora e a data |
 | `agenda` | A hora menor no alto e os próximos compromissos |
 
-Os fundos são `tema` (as cores do tema claro ou escuro), `noite`, `aurora`, `por_do_sol`, `floresta`, `retrowave` e `foto`. Sem agenda e sem clima, os mostradores completo e de agenda mostram o relógio simples.
+Os fundos são `tema` (as cores do tema claro ou escuro), `noite`, `aurora`, `por_do_sol`, `floresta`, `retrowave`, `foto` e `foto_2`. Sem agenda e sem clima, os mostradores completo e de agenda mostram o relógio simples.
 
 Há dois jeitos de trocar, e a escolha fica guardada na placa:
 
@@ -203,10 +203,12 @@ Há dois jeitos de trocar, e a escolha fica guardada na placa:
 Quando a resposta acima traz `photo`, a ponte tem uma foto de fundo, e a placa a busca sempre que esse valor muda:
 
 ```
-GET /boxia/v1/photo?w=240&h=240
+GET /boxia/v1/photo?w=240&h=240&n=1
 ```
 
-A resposta são os pixels prontos para desenhar, sem cabeçalho: largura × altura pixels RGB565, dois bytes cada (o menos significativo primeiro), linha a linha. A ponte corta a imagem pelo centro para o tamanho pedido, então qualquer tela de 32 a 480 pixels de lado é atendida. A foto fica na memória externa (PSRAM) e é buscada de novo a cada vez que a placa liga. Sobre a foto, a placa desenha uma sombra para o texto continuar legível, e o mostrador simples sobe para o alto da tela, deixando a parte de baixo livre para o assunto da foto. Com o fundo `foto` escolhido e sem foto na placa, valem as cores do tema. O passo a passo para a pessoa está em [Foto de fundo](../docs/foto-de-fundo.md).
+A segunda foto, do fundo `foto_2`, vem em `photo2` e é pedida com `n=2`.
+
+A resposta são os pixels prontos para desenhar, sem cabeçalho: largura × altura pixels RGB565, dois bytes cada (o menos significativo primeiro), linha a linha. A ponte corta a imagem pelo centro para o tamanho pedido, então qualquer tela de 32 a 480 pixels de lado é atendida. A foto fica na memória externa (PSRAM), com uma cópia no fim da partição `assets` (128 KB por foto): ao ligar, a placa usa a cópia e só busca de novo se a foto mudou na ponte. Sobre a foto, a placa desenha uma sombra para o texto continuar legível, e o mostrador simples sobe para o alto da tela, deixando a parte de baixo livre para o assunto da foto. Com o fundo `foto` escolhido e sem foto na placa, valem as cores do tema. O passo a passo para a pessoa está em [Foto de fundo](../docs/foto-de-fundo.md).
 
 ### Aviso de compromisso
 

@@ -235,14 +235,14 @@ _POWER: dict[str, Any] = {
 
 # Relógio de repouso (firmware Boxia): os nomes são os que a placa entende.
 CLOCK_FACES = ("completo", "simples", "agenda")
-CLOCK_BACKGROUNDS = ("tema", "noite", "aurora", "por_do_sol", "floresta", "retrowave", "foto")
+CLOCK_BACKGROUNDS = ("tema", "noite", "aurora", "por_do_sol", "floresta", "retrowave", "foto", "foto_2")
 _CLOCK: dict[str, Any] = {
     "name": "estilo_do_relogio",
     "description": "Escolhe a aparência do relógio de repouso, a tela que o robô mostra quando está parado, e "
     "mostra uma prévia. Mostradores: completo (hora, data, clima e próximo compromisso), simples (só hora e "
     "data) e agenda (hora e os próximos compromissos). Fundos: tema (claro ou escuro, como o resto da tela), "
     "noite (azul), aurora (roxo e verde), por_do_sol (laranja e rosa), floresta (verde), retrowave (roxo e "
-    "magenta, com neon) e foto (a foto que a pessoa deixou na pasta fotos da ponte). Informe só o que a pessoa "
+    "magenta, com neon) foto e foto_2 (a primeira e a segunda foto que a pessoa deixou na pasta fotos da ponte). Informe só o que a pessoa "
     "pediu para mudar. Sem parâmetros, informa a aparência atual e as opções.",
     "parameters": {
         "type": "OBJECT",
@@ -847,11 +847,11 @@ class Tools:
         if not isinstance(saved, dict):
             return {"erro": "A placa não informou a aparência do relógio."}
         result: dict[str, Any] = {}
-        if saved.get("background") == "foto" and saved.get("photo") is False:
+        if saved.get("background") in ("foto", "foto_2") and saved.get("photo") is False:
             result["aviso"] = (
                 "O fundo de foto ficou escolhido, mas a placa ainda não tem a foto. Ela busca a imagem na ponte "
                 "cerca de meio minuto depois do fim da conversa. Se a foto não aparecer, falta colocar um arquivo "
-                "chamado fundo (JPG, PNG ou WebP) na pasta fotos da ponte. Até lá o relógio usa as cores do tema."
+                "chamado fundo, ou fundo2 para a segunda foto (JPG, PNG ou WebP) na pasta fotos da ponte. Até lá o relógio usa as cores do tema."
             )
         if saved.get("touch") is True:  # numa placa sem toque, o robô não ensina um gesto que ela não tem
             result["pelo_toque"] = (
