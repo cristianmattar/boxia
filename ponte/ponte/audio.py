@@ -101,35 +101,57 @@ class LevelMeter:
         self._log.info("[%s] microfone: média %.0f dBFS, pico %d", self._device, db, peak)
 
 
+def _level_db(frame: bytes) -> float:
+    samples = np.frombuffer(frame, dtype=np.int16).astype(np.float64)
+    return float(20 * np.log10(max(1.0, np.sqrt(np.mean(samples**2))) / 32768))
+
+
 class UtteranceDetector:
     """Junta o áudio do microfone e avisa quando a pessoa terminou de falar.
 
     A fala começa depois de alguns quadros seguidos com voz e termina depois de
     `silence_ms` de silêncio. Um trecho curto antes do início é guardado para não
     cortar a primeira sílaba.
+
+    Só conta como voz o que também está acima do ruído de fundo: o webrtcvad toma um zumbido constante
+    por fala, e sem essa comparação a frase só terminaria em MAX_SECONDS.
     """
 
     START_FRAMES = 3  # 90 ms de voz seguida para considerar que a fala começou
     PREROLL_FRAMES = 10  # 300 ms guardados antes do início
     MAX_SECONDS = 30
+    NOISE_FRAMES = 5000 // _VAD_FRAME_MS  # janela em que o ruído de fundo é medido
+    NOISE_LEARN_FRAMES = 2000 // _VAD_FRAME_MS  # antes disso, uma fala logo no começo se passaria por ruído
+    NOISE_MARGIN_DB = 6.0  # quanto a voz precisa passar do ruído
+    NOISE_MIN_DB = -60.0  # num ambiente silencioso, o limite não cai além daqui
 
     def __init__(self, silence_ms: int, aggressiveness: int = 2) -> None:
         self._vad = webrtcvad.Vad(aggressiveness)
         self._silence_frames_needed = max(1, silence_ms // _VAD_FRAME_MS)
         self._max_bytes = IN_RATE * 2 * self.MAX_SECONDS
+        self._levels: deque[float] = deque(maxlen=self.NOISE_FRAMES)  # fica entre as falas: a sala é a mesma
         self.reset()
 
     def reset(self) -> None:
         self._pending = b""
         self._preroll: deque[bytes] = deque(maxlen=self.PREROLL_FRAMES)
         self._speech = bytearray()
+        self._speech_levels: list[float] = []
         self._in_speech = False
         self._voiced_run = 0
         self._silence_run = 0
 
     @property
     def has_speech(self) -> bool:
-        return self._in_speech
+        return self._in_speech and self._above_noise()
+
+    def _threshold(self) -> float:
+        """Volume mínimo da voz: o ruído de fundo é o que resta nas pausas, o décimo mais baixo da janela."""
+        return max(self.NOISE_MIN_DB, float(np.percentile(self._levels, 10))) + self.NOISE_MARGIN_DB
+
+    def _above_noise(self) -> bool:
+        threshold = self._threshold()
+        return sum(level > threshold for level in self._speech_levels) >= self.START_FRAMES
 
     def take(self) -> bytes:
         """Devolve o áudio acumulado da fala atual e reinicia o detector."""
@@ -143,6 +165,8 @@ class UtteranceDetector:
         while len(self._pending) >= _VAD_FRAME_BYTES:
             frame = self._pending[:_VAD_FRAME_BYTES]
             self._pending = self._pending[_VAD_FRAME_BYTES:]
+            level = _level_db(frame)
+            self._levels.append(level)
             voiced = self._vad.is_speech(frame, IN_RATE)
 
             if not self._in_speech:
@@ -153,11 +177,21 @@ class UtteranceDetector:
                     self._silence_run = 0
                     for f in self._preroll:
                         self._speech += f
+                        self._speech_levels.append(_level_db(f))
                     self._preroll.clear()
                 continue
 
             self._speech += frame
+            self._speech_levels.append(level)
+            voiced = voiced and level > self._threshold()
             self._silence_run = 0 if voiced else self._silence_run + 1
             if self._silence_run >= self._silence_frames_needed or len(self._speech) >= self._max_bytes:
-                return self.take()
+                if self._above_noise():
+                    return self.take()
+                if len(self._levels) < self.NOISE_LEARN_FRAMES:
+                    continue
+                # Só ruído: descarta sem transcrever e continua ouvindo.
+                pending = self._pending
+                self.reset()
+                self._pending = pending
         return None
